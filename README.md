@@ -4,11 +4,12 @@ Fully **offline** packing-station monitoring on a **Raspberry Pi 5 (2 GB)**
 with an **IMX219 camera** looking down at the packing spot. With no internet,
 no GPU and no neural network, it counts:
 
-1. **Boxes** — open or closed,
+1. **Boxes** — of any size, with one setup,
 2. **Pads** (pieces of paper) the packer puts into each box,
 3. **Pack time** for each box (set down at the station → gone),
 
-and writes one CSV row per box (box, time, pads, pack seconds).
+writes one CSV row per box (box, time, pads, pack seconds), and keeps **one
+picture of every packed box**, named after its pads and its seconds.
 
 Two counting modes (`counting.mode` in `config/config.yaml`):
 
@@ -54,6 +55,15 @@ Station mode:
   is ignored.
 - **Direction-free**: a box may arrive and leave either way along the
   rollers, or be lifted on and off.
+- **Any box size, one setup**: the setup measures the station, not the box.
+  A box wider than the pad shows beside it — also when it is bigger than the
+  picture. A box narrower than the pad stands *under* it, where the camera
+  cannot see it: it is found each time the pad is pulled out, and seen
+  sliding in and out beside the pad.
+- **A picture of every packed box**: the last look at the open box after its
+  last pad, before the machine pushes the next pad over it — saved as
+  `data/photos/<date>/<date>_<time>_box42_3pads_17s.jpg` and shown on the
+  dashboard.
 - **Pads counted where they come out of the machine**: the stretch of paper
   between the machine and the box is watched. There the pad lies on rollers,
   so paper can be told from no paper by its colour; the paper gone from that
@@ -100,7 +110,7 @@ git clone https://github.com/JJgithu/box_count_rpi5.git   # public repo: no auth
 cd box_count_rpi5
 bash scripts/install.sh                      # apt packages + systemd unit
 python3 -m boxcounter --check                # verify install and config
-python3 tools/station_setup.py               # pictures: empty spot, a box, the outlet
+python3 tools/station_setup.py               # once per station: empty spot, a BIG box, the outlet
 python3 -m boxcounter                        # run; dashboard at http://<pi>:8080
 sudo systemctl enable --now boxcounter       # run at every boot
 ```

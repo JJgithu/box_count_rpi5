@@ -235,6 +235,10 @@ class StationConfig:
     # hangs still, to count as one pad taken.
     outlet_min_change: float = 0.15
     outlet_quiet_seconds: float = 0.4 # outlet still this long = the pad has settled
+    # A box narrower than the pad stands UNDER it and hardly shows. With this
+    # on (and pads counted at the machine) such a box is found each time the
+    # pad is pulled out — that is when it shows — and followed from there.
+    boxes_under_pad: bool = True
     # A reach starts when this share of the box shows movement ...
     reach_start_motion: float = 0.03
     # ... and ends after the box has been nearly still (below

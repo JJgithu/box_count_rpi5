@@ -9,15 +9,18 @@ decided what it decided. The full guide is [STATION.md](STATION.md).
 **Hands are counted as boxes / boxes are not counted at all**
 - `python3 -m boxcounter --check` must say `counting : station`. If it says
   `conveyor`, the config is an old one: see STATION.md §1 (update).
-- Run `python3 tools/station_setup.py` so the counter knows your box size and
-  where the packing spot is.
+- Run `python3 tools/station_setup.py` (once per station, with a big box) so
+  the counter knows where boxes stand and where the pad comes out.
 
 **`now:` stays on `waiting for a box` with a box on the spot**
 - After a second it adds the reason in brackets, and the log gets a line
   `Something at the spot is not taken as a box: …`:
   - `too small to be a box (N% of the picture, boxes are at least M%)` —
-    lower `station.min_box_frac` below N%, or run the setup with this box.
-  - `too big to be a box` — raise `station.max_box_frac`, or run the setup.
+    normal for a small box that stands under the pad: it is found when the
+    pad is pulled out (see the next entry). If the box clearly shows beside
+    the pad, lower `station.min_box_frac` below N%.
+  - `too big to be a box` — run the setup again: it now allows boxes up to
+    the whole picture (`station.max_box_frac: 0.98`).
   - `not cardboard-coloured` — white or printed boxes, or unusual lighting:
     set `station.box_color: any`.
   - `it reaches in from the picture edge like an arm` — only a narrow part
@@ -25,6 +28,19 @@ decided what it decided. The full guide is [STATION.md](STATION.md).
     with its flaps is in view (the setup tool reports this).
 - No reason at all: the box stands outside `station.zone`, or the camera has
   moved since the setup. Run `python3 tools/station_setup.py` again.
+
+**A small box is not counted**
+- A box narrower than the pad stands under it and is found when the pad is
+  pulled out: the log then says `Box under the pad, seen as the pad was
+  pulled out` and `now:` says `box under the pad: …`.
+- No line `Outlet: a pad was taken` for that box: the stretch between the
+  machine and the box never looked bare. Most likely the box stands on it
+  (the `PAD` rectangle on the dashboard): leave a hand's width of rollers
+  between the machine and the box.
+- `a pad was taken`, but no `Box under the pad`: the box was uncovered too
+  briefly, or was not seen sliding in. Record a clip of two such boxes and
+  send the sheet (STATION.md §6).
+- `station.boxes_under_pad` must be `true` (the default).
 
 **Pads too low or too high**
 - `python3 -m boxcounter --check` says how pads are counted: `at the

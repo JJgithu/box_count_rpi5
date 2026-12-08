@@ -197,7 +197,8 @@ def generate_station_video(path: str, pads_per_box=(3, 2), fps: int = 20,
             frames.append({
                 "box": None if state["box"] is None else dict(
                     x=state["box"]["x"], color=state["box"]["color"],
-                    contents=list(state["box"]["contents"])),
+                    contents=list(state["box"]["contents"]),
+                    n=state["box"]["n"], parked=state["box"]["parked"]),
                 "hang": state["hang"], "hang_len": state["hang_len"],
                 "hand": state["hand"], "carry": state["carry"],
                 "base_x": state["base_x"],
@@ -260,13 +261,15 @@ def generate_station_video(path: str, pads_per_box=(3, 2), fps: int = 20,
     def run_box(n_pads: int, slide_in: bool):
         color = (70 + prng.randint(-6, 6), 108 + prng.randint(-6, 6),
                  148 + prng.randint(-6, 6))
-        box = {"x": -bw - 40, "color": color, "contents": []}
+        box = {"x": -bw - 40, "color": color, "contents": [],
+               "n": len(truth_pads) - 1 if slide_in else -1, "parked": False}
         state["box"] = box
         t_in = len(frames)
         if slide_in:
             slide_box(-bw - 40, park_x, 1.0)
         else:
             box["x"] = park_x
+        box["parked"] = True
         t_half_in = t_in + S(0.5) if slide_in else t_in
         if settle_s > 0:
             wait(settle_s)
@@ -289,6 +292,7 @@ def generate_station_video(path: str, pads_per_box=(3, 2), fps: int = 20,
             wait(end_s)
         x_now = box["x"]
         t_out = len(frames)
+        box["parked"] = False
         slide_box(x_now, W + 40, 1.0)
         t_half_out = t_out + S(0.5)
         state["box"] = None
@@ -357,8 +361,15 @@ def generate_station_video(path: str, pads_per_box=(3, 2), fps: int = 20,
         f = frame.astype(np.int16) * gain + noise[fi % len(noise)]
         out.write(np.clip(f, 0, 255).astype(np.uint8))
     out.release()
+    # What every frame shows, for checking the picture taken of each box.
+    info = [{"box": st["box"]["n"] if st["box"] else -1,
+             "parked": bool(st["box"] and st["box"]["parked"]),
+             "pads_in": len(st["box"]["contents"]) if st["box"] else 0,
+             "hand": st["hand"] is not None and st["hand"][1] < H, "pad_over_box": False}
+            for st in frames]
     return {"boxes": len(truth_pads), "pads": truth_pads,
-            "pack_seconds": truth_secs, "frames": len(frames), "fps": fps}
+            "pack_seconds": truth_secs, "frames": len(frames), "fps": fps,
+            "frame_info": info}
 
 
 def main() -> int:

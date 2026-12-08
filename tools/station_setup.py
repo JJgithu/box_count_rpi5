@@ -1,18 +1,22 @@
-"""Set up the packing-station counter: three pictures.
+"""Set up the packing-station counter: three pictures, once per station.
 
     python3 tools/station_setup.py
 
 1. With the packing spot EMPTY (the pad lying there as it comes out of the
    machine), it takes a picture of the spot.
 2. With an EMPTY BOX standing on the spot, that same pad lying into it, it
-   takes a second picture.
+   takes a second picture. Use a BIG box, clearly wider than the pad.
 3. After that pad is pulled out and the next one has come, a third.
 
-From the first two it measures where the box stands and how big it looks.
-From the last two it finds the stretch of paper between the machine and the
-box — paper lying on rollers, where a pad can be told from no pad — which
-is where pads are counted. It says what it found and offers to save that to
-the config (a backup of the config is kept). Works on the Pi's own screen or over SSH:
+The setup measures the STATION, not the box: from the first two pictures,
+where boxes stand; from the last two, the stretch of paper between the
+machine and the box — paper lying on rollers, where a pad can be told from
+no pad — which is where pads are counted. Afterwards boxes of every size
+count with this one setup: big ones (also bigger than the picture) are
+seen left and right of the pad, small ones that stand under the pad are
+seen each time the pad is pulled out. It says what it found and offers to
+save that to the config (a backup of the config is kept). Works on the Pi's
+own screen or over SSH:
 everything is shown as text. The pictures are also saved in data/ so they
 can be looked at or sent along when asking for help.
 
@@ -40,7 +44,8 @@ from boxcounter.camera import create_source             # noqa: E402
 from boxcounter.config import load_config               # noqa: E402
 from boxcounter.configedit import apply_to_file         # noqa: E402
 from boxcounter.station import (_WATCH_OTHER, brown_mask, foreground,   # noqa: E402
-                                outlet_lane, outlet_windows, paper_look, same_pad)
+                                outlet_end, outlet_lane, outlet_windows, paper_look,
+                                same_pad)
 
 _CSI = "\x1b["
 _BOLD, _DIM, _RESET = f"{_CSI}1m", f"{_CSI}2m", f"{_CSI}0m"
@@ -233,7 +238,9 @@ def find_outlet(box: np.ndarray, after: Optional[np.ndarray], cfg, res: dict
 
 
 def propose(res: dict, cfg) -> dict:
-    """Config values for this box."""
+    """Config values from the box alone (used as they are where the paper
+    between machine and box cannot be seen; otherwise add_outlet replaces
+    zone and box sizes by values for the whole station)."""
     ww, wh = res["size"]
     x, y, w, h = res["bbox"]
     # The zone is where boxes are looked for: the box's own outline plus room
@@ -279,16 +286,77 @@ def box_hidden_by(zone: List[float], res: dict,
     return float(np.count_nonzero(mask & out)) / total
 
 
-def add_outlet(updates: dict, out: dict, res: dict) -> float:
-    """Save the outlet zone unless it would hide most of the box; size the
-    smallest accepted box by what stays visible. Returns the hidden part."""
+MIN_BOX = 0.06         # a box found beside the pad is at least this much of the picture
+SMALL_BOX = 0.05       # a box showing less than this beside the pad is no good for the setup
+
+
+def station_zone(zone: List[float], packing_zone: List[float], roi: List[float]
+                 ) -> List[float]:
+    """Where boxes of any size can stand: everything on the box's side of
+    the machine, across the whole picture — from the machine's end of the
+    stretch of paper to the picture edge the pad points at."""
+    ox, oy, ow, oh = zone
+    px, py, pw, ph = packing_zone
+    rx, ry, rw, rh = roi
+    tx, ty = px + pw / 2.0, py + ph / 2.0
+    cx, cy = ox + ow / 2.0, oy + oh / 2.0
+    x0, y0, x1, y1 = rx, ry, rx + rw, ry + rh
+    if abs(ty - cy) >= abs(tx - cx):            # the pad runs up/down the picture
+        if ty < cy:
+            y1 = min(y1, oy + oh)
+        else:
+            y0 = max(y0, oy)
+    elif tx < cx:
+        x1 = min(x1, ox + ow)
+    else:
+        x0 = max(x0, ox)
+    return [round(x0, 3), round(y0, 3), round(x1 - x0, 3), round(y1 - y0, 3)]
+
+
+def pad_beside_lane(zone: List[float], packing_zone: List[float], res: dict,
+                    pictures) -> float:
+    """How much of the picture a pad lying at the spot shows BESIDE its lane
+    (the lane is the middle of the paper; a pad is wider, and lies a little
+    differently every time). A box found beside the pad must be clearly
+    bigger than that, or a pad on the empty rollers would pass for one."""
+    ww, wh = res["size"]
+    px, py, pw, ph = packing_zone
+    toward = (px + pw / 2.0, py + ph / 2.0)
+    lx, ly, lw, lh = outlet_lane(zone, ww, wh, toward)
+    bx, by, bw, bh = outlet_lane(zone, ww, wh, toward, share=1.6)
+    beside = np.zeros((wh, ww), bool)
+    beside[max(0, by):by + bh, max(0, bx):bx + bw] = True
+    beside[max(0, ly):ly + lh, max(0, lx):lx + lw] = False
+    worst = 0
+    for img in pictures:
+        if img is None:
+            continue
+        small = cv2.GaussianBlur(cv2.resize(img, (ww, wh), interpolation=cv2.INTER_AREA),
+                                 (3, 3), 0)
+        worst = max(worst, int(np.count_nonzero(brown_mask(small) & beside)))
+    return worst / float(res["roi_area"])
+
+
+def add_outlet(updates: dict, out: dict, res: dict, empty: Optional[np.ndarray] = None,
+               roi: Optional[List[float]] = None) -> float:
+    """Save the outlet zone unless it would hide most of the box. With it
+    saved, the settings are those of the STATION, not of the box shown:
+    boxes are looked for on the whole box side of the machine, and they may
+    be of any size — from one that fills the picture down to the smallest
+    that can still be told from a pad lying beside its lane. (Smaller ones
+    stand under the pad and are found when the pad is pulled out.)
+    empty: the picture of the empty spot with the pad lying there.
+    Returns the part of the box the pad's lane hides."""
     hidden = box_hidden_by(out["zone"], res, updates.get("station.zone"))
     if hidden > MAX_HIDDEN:
         return hidden
     updates["station.outlet_zone"] = out["zone"]
-    if hidden > 0.02:
-        updates["station.min_box_frac"] = round(
-            max(0.02, 0.45 * res["area_frac"] * (1.0 - hidden)), 3)
+    box_zone = updates["station.zone"]
+    updates["station.zone"] = station_zone(out["zone"], box_zone,
+                                           roi or [0.0, 0.0, 1.0, 1.0])
+    pad = pad_beside_lane(out["zone"], box_zone, res, [empty]) if empty is not None else 0.0
+    updates["station.min_box_frac"] = round(max(MIN_BOX, 1.5 * pad), 3)
+    updates["station.max_box_frac"] = 0.98
     return hidden
 
 
@@ -303,6 +371,7 @@ def check_outlet(box: np.ndarray, after: np.ndarray, zone: List[float],
     sx, sy = fw / float(ww), fh / float(wh)
     zx, zy, zw, zh = packing_zone
     _, watch, mouth = outlet_windows(zone, ww, wh, (zx + zw / 2.0, zy + zh / 2.0))
+    end = outlet_end(zone, ww, wh, (zx + zw / 2.0, zy + zh / 2.0))
 
     def full(r):
         return (int(round(r[0] * sx)), int(round(r[1] * sy)),
@@ -313,9 +382,10 @@ def check_outlet(box: np.ndarray, after: np.ndarray, zone: List[float],
         small = cv2.GaussianBlur(cv2.resize(img, (ww, wh), interpolation=cv2.INTER_AREA),
                                  (3, 3), 0)
         mx, my, mw, mh = mouth
-        fx, fy, fw_, fh_ = full(mouth)
-        strip = cv2.cvtColor(img[fy:fy + fh_, fx:fx + fw_], cv2.COLOR_BGR2GRAY)
-        out["paper_" + name] = paper_look(small[my:my + mh, mx:mx + mw], strip)
+        ex, ey, ew, eh = end
+        # (paper on the whole stretch, and on its end right at the machine)
+        out["paper_" + name] = (paper_look(small[my:my + mh, mx:mx + mw])
+                                and paper_look(small[ey:ey + eh, ex:ex + ew]))
         fx, fy, fw_, fh_ = full(watch)
         patches.append(cv2.GaussianBlur(
             cv2.cvtColor(img[fy:fy + fh_, fx:fx + fw_], cv2.COLOR_BGR2GRAY), (3, 3), 0))
@@ -431,7 +501,10 @@ def main() -> int:
         _h("Step 2 of 3 — an EMPTY BOX on the spot")
         print("  Put an empty box exactly where it stands while it is packed,\n"
               "  flaps the way they normally are, the SAME pad lying into it the\n"
-              "  way it does when you pack. Then step back.")
+              "  way it does when you pack. Then step back.\n"
+              "  Take a BIG box for this, clearly wider than the pad. The setup\n"
+              "  measures the station, not the box: afterwards boxes of every\n"
+              "  size count, also small ones that stand under the pad.")
         ask("Press Enter when the box is in place and your hands are away...")
         print("  Taking the picture...")
         box = grab.median(args.frames, args.box_at)
@@ -468,7 +541,19 @@ def main() -> int:
         _bad("I can't see a box: the two pictures look the same.")
         print("  - Is the camera pointing at the packing spot?\n"
               "  - Was the box really on the spot for the second picture?\n"
+              "  - Was it a small box, standing UNDER the pad? Then the camera\n"
+              "    cannot see it. Do the setup with a big box, clearly wider\n"
+              "    than the pad; small boxes will count afterwards.\n"
               f"  - Pictures saved in {out_dir}/ (setup_empty.jpg, setup_box.jpg).")
+        return 1
+    if res["area_frac"] < SMALL_BOX:
+        save_pictures(out_dir, empty, box, res, {"station.zone": [0, 0, 1, 1]})
+        _bad(f"the box hardly shows: only {res['area_frac']:.0%} of the picture.")
+        print("  Most of it is probably under the pad. Do the setup again with a\n"
+              "  BIG box, clearly wider than the pad. The setup measures the\n"
+              "  station, not the box: afterwards boxes of every size count —\n"
+              "  small ones that stand under the pad too.\n"
+              f"  Pictures saved in {out_dir}/ (setup_empty.jpg, setup_box.jpg).")
         return 1
 
     updates = propose(res, cfg)
@@ -514,7 +599,7 @@ def main() -> int:
               "        out, with some rollers between the machine and the box.\n"
               "        Pads will be counted per reach into the box (less exact).")
     else:
-        add_outlet(updates, out, res)
+        add_outlet(updates, out, res, empty, cfg.processing.roi)
         if not updates["station.outlet_zone"]:
             _warn("the paper found lies over the box, not between the machine and\n"
                   "        the box. Pads will be counted per reach into the box.")
@@ -542,11 +627,17 @@ def main() -> int:
     print(f"\n  Pictures saved: {picture} (the box in green, the packing zone\n"
           f"  and the pad outlet as rectangles), setup_empty.jpg, setup_box.jpg")
 
-    _h("Settings for this box")
+    _h("Settings for this station")
     for key, value in updates.items():
         print(f"  {key:<24} {value}")
-    print(f"  {_DIM}(min/max box size are fractions of the picture; smaller boxes\n"
-          f"   down to {updates['station.min_box_frac']:.0%} of the picture still count){_RESET}")
+    if updates.get("station.outlet_zone"):
+        print(f"  {_DIM}(one setup for boxes of every size: a box is found beside the pad\n"
+              f"   if at least {updates['station.min_box_frac']:.0%} of the picture shows of it there; a smaller\n"
+              f"   one stands under the pad and is found each time the pad is\n"
+              f"   pulled out){_RESET}")
+    else:
+        print(f"  {_DIM}(min/max box size are fractions of the picture; smaller boxes\n"
+              f"   down to {updates['station.min_box_frac']:.0%} of the picture still count){_RESET}")
 
     if interactive:
         answer = input(f"\n  {_BOLD}Save these to {cfg_path}? [Y/n]{_RESET} ").strip().lower()

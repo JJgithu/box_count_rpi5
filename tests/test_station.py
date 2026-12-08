@@ -25,7 +25,7 @@ from boxcounter.station import StationMonitor               # noqa: E402
 FPS = 15          # fewer frames to render and process; the logic is time-based
 
 
-def run_station(path, cfg=None, roi=(0.0, 0.0, 1.0, 1.0)):
+def run_station(path, cfg=None, roi=(0.0, 0.0, 1.0, 1.0), photos=False):
     """Feed a video through the station monitor; return the count events."""
     cfg = cfg or StationConfig()
     cap = cv2.VideoCapture(str(path))
@@ -37,7 +37,7 @@ def run_station(path, cfg=None, roi=(0.0, 0.0, 1.0, 1.0)):
             break
         i += 1
         if mon is None:
-            mon = StationMonitor(cfg, list(roi), frame.shape[:2])
+            mon = StationMonitor(cfg, list(roi), frame.shape[:2], photos=photos)
         events += mon.update(frame, i / fps)
     cap.release()
     return events
@@ -192,13 +192,18 @@ def test_outlet_zone_keeps_reach_counting_exact(tmp_path, kw):
 
 # -- the real station: big hanging pad, packer right at the box ---------------------
 
-def real_station(tmp_path, outlet=True, box_color=None, **kw):
+def real_station(tmp_path, outlet=True, box_color=None, setup_box=None, **kw):
     """Video of the realistic station plus the config the setup tool makes
-    from its three pictures."""
+    from its three pictures. setup_box: the setup is done with another box
+    than the ones in the video ({} = the usual big one)."""
     import station_setup
     kw.setdefault("fps", FPS)
     video = tmp_path / "real.mp4"
-    truth = generate_real_station_video(str(video), setup_dir=str(tmp_path), **kw)
+    truth = generate_real_station_video(
+        str(video), setup_dir=None if setup_box is not None else str(tmp_path), **kw)
+    if setup_box is not None:
+        generate_real_station_video(None, setup_dir=str(tmp_path),
+                                    seed=kw.get("seed", 11), **setup_box)
     app = AppConfig()
     empty = cv2.imread(str(tmp_path / "setup_empty.png"))
     box = cv2.imread(str(tmp_path / "setup_box.png"))
@@ -209,7 +214,7 @@ def real_station(tmp_path, outlet=True, box_color=None, **kw):
     if outlet:
         out = station_setup.find_outlet(box, after, app, res)
         assert out is not None, "the setup must find the paper between machine and box"
-        station_setup.add_outlet(updates, out, res)
+        station_setup.add_outlet(updates, out, res, empty, app.processing.roi)
         assert updates.get("station.outlet_zone")
         chk = station_setup.check_outlet(box, after, out["zone"], updates["station.zone"], res)
         assert chk["paper"] and chk["tells_apart"]
@@ -268,6 +273,224 @@ def test_real_station_a_new_pad_lying_on_the_rollers_is_not_a_box(tmp_path):
                                      brush=True, rearrange=True, box_gap_s=3.0,
                                      box_color="any")
     check(run_station(video, cfg), truth)
+
+
+# -- boxes of every size with one setup ---------------------------------------------
+
+PAD = (168, 196)        # a real pad is about this wide, whatever the box
+BIG = (318, 270, -24)   # (width, height, top): runs out of the picture at the top
+
+
+def small(w, h, near=246):
+    """A small box in full view, its near edge where the big box has its own:
+    it stands UNDER the pad, which is wider and longer."""
+    return dict(box_size=(w, h), box_top=near - h, pad_width=PAD)
+
+
+@pytest.mark.parametrize("kw", [
+    dict(seed=3, pads_per_box=(1, 2, 1), **small(150, 96)),
+    dict(seed=5, pads_per_box=(2, 3), **small(96, 150)),
+    # packed without a pause, the next box following at once
+    dict(seed=13, pads_per_box=(2, 2, 1), box_gap_s=0.5, **small(150, 96)),
+    # the machine takes its time: the box leaves while no pad lies there
+    dict(seed=15, pads_per_box=(1, 2), emerge_delay_s=1.5, emerge_s=1.0, **small(150, 96)),
+    # big and small boxes in turn
+    dict(seed=24, pads_per_box=(2, 1, 3, 1), pad_width=PAD,
+         boxes=[BIG, (150, 96, 150), BIG, (110, 110, 136)]),
+    dict(seed=26, pads_per_box=(1, 2, 2, 1), pad_width=PAD, box_gap_s=0.6,
+         boxes=[(150, 96, 150), (150, 96, 150), BIG, (150, 96, 150)]),
+], ids=["small", "small-upright", "no-pause", "slow-machine", "big-and-small",
+        "small-small-big-small"])
+def test_small_boxes_under_the_pad_count_with_the_setup_of_a_big_box(tmp_path, kw):
+    """A box narrower than the pad stands under it: as long as a pad lies
+    there the camera sees next to nothing of it. It shows each time the pad
+    is pulled out — that is when it is found — and it cannot get under the
+    pad or away unseen. The setup was done once, with the usual big box."""
+    video, truth, cfg = real_station(tmp_path, setup_box={}, **kw)
+    check(run_station(video, cfg), truth)
+
+
+def test_a_pad_taken_away_from_the_empty_spot_is_no_box(tmp_path):
+    """Between boxes the packer pulls the pad out and takes it along. The
+    spot shows rollers while the pad is away: nothing to count, with small
+    boxes around or without."""
+    video, truth, cfg = real_station(tmp_path, setup_box={}, seed=22, stray_pull=True,
+                                     pads_per_box=(1, 2, 1), **small(150, 96))
+    check(run_station(video, cfg), truth)
+
+
+def test_boxes_under_the_pad_can_be_switched_off(tmp_path):
+    video, truth, cfg = real_station(tmp_path, setup_box={}, seed=3,
+                                     pads_per_box=(1, 1), **small(150, 96))
+    cfg.boxes_under_pad = False
+    assert run_station(video, cfg) == []
+
+
+def test_setup_tool_wants_a_box_that_shows_beside_the_pad(tmp_path):
+    """Done with a box that stands under the pad, the setup has nothing to
+    measure: it must say so (and ask for a big box), not save nonsense."""
+    import station_setup
+    generate_real_station_video(None, setup_dir=str(tmp_path), seed=3, **small(150, 96))
+    res = station_setup.analyse(cv2.imread(str(tmp_path / "setup_empty.png")),
+                                cv2.imread(str(tmp_path / "setup_box.png")), AppConfig())
+    assert not res["found"] or res["area_frac"] < station_setup.SMALL_BOX
+
+
+@pytest.mark.parametrize("zone,toward,side", [
+    ([0.43, 0.54, 0.24, 0.20], (0.5, 0.25), "bottom"),     # the box above the machine
+    ([0.43, 0.26, 0.24, 0.20], (0.5, 0.75), "top"),
+    ([0.54, 0.40, 0.20, 0.24], (0.25, 0.5), "right"),
+    ([0.26, 0.40, 0.20, 0.24], (0.75, 0.5), "left"),
+], ids=["box-above", "box-below", "box-left", "box-right"])
+def test_stretch_windows_whichever_way_the_camera_is_turned(zone, toward, side):
+    """The machine may be at any edge of the picture. The end of the stretch
+    right at the machine (where no box stands), the pad's lane and its whole
+    path, and the station's zone all follow."""
+    import station_setup
+    from boxcounter.station import outlet_end, outlet_lane, outlet_windows
+    ww, wh = 320, 240
+    (x, y, w, h), watch, mouth = outlet_windows(zone, ww, wh, toward)
+    ex, ey, ew, eh = outlet_end(zone, ww, wh, toward)
+    lx, ly, lw, lh = outlet_lane(zone, ww, wh, toward)
+    bx, by, bw, bh = outlet_lane(zone, ww, wh, toward, share=1.2)
+    for r in ((ex, ey, ew, eh), watch, mouth):
+        assert x <= r[0] and r[0] + r[2] <= x + w and y <= r[1] and r[1] + r[3] <= y + h
+    assert min(ew, eh, lw, lh, bw, bh) > 0
+    # the end window lies in the third of the stretch nearest the machine
+    far = {"bottom": ey - y, "top": y + h - (ey + eh),
+           "right": ex - x, "left": x + w - (ex + ew)}[side]
+    assert far >= 0.55 * (h if side in ("bottom", "top") else w)
+    # lane and path run from the stretch to the far picture edge, the path wider
+    if side in ("bottom", "top"):
+        assert bw > lw and bx <= lx and (ly, ly + lh) == ((0, y) if side == "bottom"
+                                                         else (y + h, wh))
+    else:
+        assert bh > lh and by <= ly and (lx, lx + lw) == ((0, x) if side == "right"
+                                                         else (x + w, ww))
+    # the station's zone: everything on the box's side of the machine
+    box_zone = [toward[0] - 0.2, toward[1] - 0.2, 0.4, 0.4]
+    zx, zy, zw, zh = station_setup.station_zone(zone, box_zone, [0.0, 0.0, 1.0, 1.0])
+    want = {"bottom": (0.0, 0.0, 1.0, zone[1] + zone[3]),
+            "top": (0.0, zone[1], 1.0, 1.0 - zone[1]),
+            "right": (0.0, 0.0, zone[0] + zone[2], 1.0),
+            "left": (zone[0], 0.0, 1.0 - zone[0], 1.0)}[side]
+    assert (zx, zy, zw, zh) == pytest.approx(want, abs=0.002)
+    load_ok = StationConfig(zone=[zx, zy, zw, zh], outlet_zone=zone)
+    StationMonitor(load_ok, [0.0, 0.0, 1.0, 1.0], (480, 640))      # builds its masks
+
+
+# -- one picture of every packed box ------------------------------------------------
+
+def frame_numbers(path, pictures):
+    """Which frame of the video each picture is (the counter hands over a
+    camera frame exactly as it came)."""
+    cap = cv2.VideoCapture(str(path))
+    out, i = [None] * len(pictures), 0
+    while True:
+        ok, frame = cap.read()
+        if not ok:
+            break
+        for j, pic in enumerate(pictures):
+            if out[j] is None and pic is not None and np.array_equal(frame, pic):
+                out[j] = i
+        i += 1
+    cap.release()
+    return out
+
+
+def pictures_show(video, truth, events):
+    """What the picture of every counted box shows, from what the video
+    generator knows about each frame. Always: the right box, standing at the
+    spot, with all its pads in."""
+    shown = []
+    for k, (ev, i) in enumerate(zip(events, frame_numbers(video, [e.photo for e in events]))):
+        assert i is not None, f"box {k + 1} has no picture ({ev.photo_note!r})"
+        f = truth["frame_info"][i]
+        assert f["box"] == k, f"the picture of box {k + 1} shows box {f['box'] + 1}"
+        assert f["pads_in"] == truth["pads"][k], (
+            f"box {k + 1}: {f['pads_in']} of {truth['pads'][k]} pads in its picture "
+            f"({ev.photo_note})")
+        shown.append(f)
+    return shown
+
+
+@pytest.mark.parametrize("kw", [
+    dict(seed=1, pads_per_box=(3, 2, 4)),
+    dict(seed=16, pads_per_box=(2, 4), hold_s=1.5),       # the hand rests in the box
+    dict(seed=4, pads_per_box=(2, 3), box_size=(380, 290)),
+], ids=["plain", "hand-rests", "big-box"])
+def test_picture_is_the_last_look_at_the_open_box(tmp_path, kw):
+    """The machine pushes the next pad over the box a moment after the last
+    one went in, and that pad hides most of the box. The picture is taken
+    before it gets there: the box open, all its pads in."""
+    video, truth, cfg = real_station(tmp_path, **kw)
+    events = run_station(video, cfg, photos=True)
+    check(events, truth)
+    for k, f in enumerate(pictures_show(video, truth, events)):
+        assert f["parked"] and not f["pad_over_box"], (
+            f"box {k + 1}: {events[k].photo_note}")
+
+
+def test_picture_without_hands_where_the_machine_leaves_time_for_it(tmp_path):
+    """A machine that takes a while to push out the next pad: the box stands
+    open and at rest after its last pad. That is the picture."""
+    video, truth, cfg = real_station(tmp_path, seed=11, pads_per_box=(3, 2),
+                                     emerge_delay_s=1.5, emerge_s=1.0)
+    events = run_station(video, cfg, photos=True)
+    check(events, truth)
+    for k, f in enumerate(pictures_show(video, truth, events)):
+        assert f["parked"] and not f["pad_over_box"] and not f["hand"], (
+            f"box {k + 1}: {events[k].photo_note}")
+        assert "at rest" in events[k].photo_note
+
+
+def test_picture_calm_setting_waits_for_the_hands_to_be_gone(tmp_path):
+    """photos: calm — never a hand in the picture where the box stood at
+    rest for a moment, even if the next pad lies over it by then."""
+    video, truth, cfg = real_station(tmp_path, seed=1, pads_per_box=(3, 2, 4))
+    events = run_station(video, cfg, photos="calm")
+    check(events, truth)
+    for k, f in enumerate(pictures_show(video, truth, events)):
+        assert f["parked"] and not f["hand"], f"box {k + 1}: {events[k].photo_note}"
+
+
+@pytest.mark.parametrize("kw", [
+    # pushed on the instant the last pad is in: never a calm moment
+    dict(seed=19, pads_per_box=(3, 2, 3), stay_hand=True, gap_s=0.0, settle_s=0.0, end_s=0.0),
+    # the next pad follows at once: the box is never seen open and at rest
+    dict(seed=22, pads_per_box=(3, 2), grab_high=True, emerge_delay_s=0.05, emerge_s=0.3),
+    # paper pushed about in the box after the last pad, the pad brushed aside
+    dict(seed=23, pads_per_box=(2, 2, 2), brush=True, rearrange=True),
+    # a box under the pad shows only while the pad is away
+    dict(seed=3, pads_per_box=(1, 2, 1), setup_box={}, **small(150, 96)),
+], ids=["never-pauses", "next-pad-at-once", "brush-and-rearrange", "under-the-pad"])
+def test_every_box_gets_a_picture_with_all_its_pads(tmp_path, kw):
+    video, truth, cfg = real_station(tmp_path, **kw)
+    events = run_station(video, cfg, photos=True)
+    check(events, truth)
+    shown = pictures_show(video, truth, events)
+    if "box_top" in kw:
+        assert all(not f["pad_over_box"] for f in shown), "the pad hides a box that small"
+
+
+def test_pictures_do_not_change_the_count(tmp_path):
+    video, truth, cfg = real_station(tmp_path, seed=6, pads_per_box=(3, 2, 2), box_gap_s=0.5)
+    plain = run_station(video, cfg)
+    with_pictures = run_station(video, cfg, photos=True)
+    assert all(e.photo is None for e in plain)
+    assert ([(e.pieces, round(e.pack_seconds, 3)) for e in plain]
+            == [(e.pieces, round(e.pack_seconds, 3)) for e in with_pictures])
+
+
+def test_picture_where_pads_are_counted_per_reach(tmp_path):
+    """Without the paper between machine and box in view (pads counted per
+    reach) the picture is the box at rest after its last pad."""
+    video = tmp_path / "v.mp4"
+    truth = generate_station_video(str(video), pads_per_box=(3, 2), fps=FPS)
+    events = run_station(video, photos=True)
+    check(events, truth)
+    for k, f in enumerate(pictures_show(video, truth, events)):
+        assert f["parked"] and not f["hand"], f"box {k + 1}: {events[k].photo_note}"
 
 
 def test_pads_not_counted_when_disabled(tmp_path):
@@ -386,13 +609,18 @@ def test_setup_tool_finds_the_paper_between_machine_and_box(tmp_path):
     assert min(out["px"]) >= 8
 
     # The pad's lane runs on through the box: that part of the box is left
-    # to the paper, and the smallest accepted box is sized by what remains.
+    # to the paper. With the stretch found, the settings are those of the
+    # station, not of this box: boxes are looked for on the whole box side
+    # of the machine, and may be of any size.
     updates = station_setup.propose(res, app)
-    before = updates["station.min_box_frac"]
-    hidden = station_setup.add_outlet(updates, out, res)
+    hidden = station_setup.add_outlet(updates, out, res, empty, app.processing.roi)
     assert 0.02 < hidden < station_setup.MAX_HIDDEN
     assert updates["station.outlet_zone"] == out["zone"]
-    assert updates["station.min_box_frac"] < before
+    sx, sy, sw, sh = updates["station.zone"]
+    assert (sx, sy, sw) == (0.0, 0.0, 1.0), "the whole width, up to the far picture edge"
+    assert abs(sy + sh - (zy + zh)) < 0.01, "... and down to the machine's end of the stretch"
+    assert updates["station.max_box_frac"] == 0.98
+    assert station_setup.MIN_BOX <= updates["station.min_box_frac"] < 0.6 * res["area_frac"]
     chk = station_setup.check_outlet(box, after, out["zone"], updates["station.zone"], res)
     assert chk["paper"] and chk["tells_apart"]
 

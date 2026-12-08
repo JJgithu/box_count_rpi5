@@ -22,6 +22,13 @@ really sees it:
 - A box sliding in or out drags the free end of the pad sideways; near the
   machine the paper hardly moves.
 
+- Boxes come in every size. A big one runs out of the picture at the top (or
+  on three sides); the pad lies into it and hides the middle of it. A small
+  one stands on the rollers in full view — and UNDER the pad: the pad is
+  wider than the box and longer, so that as long as a pad lies there the
+  camera hardly sees the box at all. It shows only while the pad is pulled
+  out, until the machine has pushed out the next one.
+
     python3 tools/make_real_station_video.py --out data/real_test.mp4 --pads 3 2 4
 
 Prints the ground truth (boxes, pads per box, pack seconds per box) and
@@ -98,17 +105,19 @@ def _blob_texture(w: int, h: int, rng: np.random.Generator) -> Tuple[np.ndarray,
     return np.clip(tex.astype(np.float32) * KRAFT, 0, 255).astype(np.uint8), mask
 
 
-def _draw_box(frame: np.ndarray, x: int, bw: int, bh: int, color, contents) -> None:
-    """Open box from above, body's left edge at x; flaps folded down."""
-    y = BOX_TOP
+def _draw_box(frame: np.ndarray, x: int, bw: int, bh: int, color, contents,
+              y: int = BOX_TOP) -> None:
+    """Open box from above, body's left edge at x, far edge at y; flaps
+    folded down."""
     b, g, r = color
     cv2.rectangle(frame, (x, y), (x + bw, y + bh), (b, g, r), -1)
     rim = 9
     inner = (max(0, b - 40), max(0, g - 50), max(0, r - 58))        # shaded walls
     cv2.rectangle(frame, (x + rim, y + rim), (x + bw - rim, y + bh - rim), inner, -1)
     floor = (max(0, b - 22), max(0, g - 28), max(0, r - 32))
-    cv2.rectangle(frame, (x + rim + 26, y + rim + 26), (x + bw - rim - 26, y + bh - rim - 20),
-                  floor, -1)
+    wall = 26 if min(bw, bh) >= 160 else max(6, int(0.16 * min(bw, bh)))
+    cv2.rectangle(frame, (x + rim + wall, y + rim + wall),
+                  (x + bw - rim - wall, y + bh - rim - wall + 6), floor, -1)
     cv2.rectangle(frame, (x, y), (x + bw, y + bh), (b + 12, g + 14, r + 14), 2)
     for (tex, mask, px, py) in contents:
         _paste(frame, tex, mask, x + px, y + py)
@@ -150,7 +159,8 @@ def _render(bg: np.ndarray, st: dict, bw: int, bh: int) -> np.ndarray:
     frame = bg.copy()
     if st["box"] is not None:
         b = st["box"]
-        _draw_box(frame, b["x"], bw, bh, b["color"], b["contents"])
+        _draw_box(frame, b["x"], b.get("w", bw), b.get("h", bh), b["color"], b["contents"],
+                  b.get("top", BOX_TOP))
     if st["hang"] is not None:
         _draw_hang(frame, st["hang"])
     if st["body"] is not None:
@@ -176,7 +186,11 @@ def generate_real_station_video(path: Optional[str], pads_per_box=(3, 2), fps: i
                                 rearrange: bool = False, grab_high: bool = False,
                                 brush: bool = False, stay_hand: bool = False,
                                 noise_sigma: float = 2.0,
-                                lead_s: float = 2.5, setup_dir: Optional[str] = None
+                                lead_s: float = 2.5, setup_dir: Optional[str] = None,
+                                box_top: Optional[int] = None,
+                                boxes: Optional[list] = None,
+                                pad_width: Optional[Tuple[int, int]] = None,
+                                stray_pull: bool = False, stray_wait_s: float = 7.0
                                 ) -> dict:
     """Write the video (path None: only the setup pictures); return the truth.
 
@@ -193,20 +207,47 @@ def generate_real_station_video(path: Optional[str], pads_per_box=(3, 2), fps: i
     between machine and box) instead of by its end in the box. brush: once
     per box the packer pushes the lying pad aside without taking it — not a
     pad. stay_hand: the hand never leaves the box between pads.
+
+    box_top: where the far edge of the box is in the picture (default: 24 px
+    above the top edge — the box runs out of the picture). With a small
+    box_size and e.g. box_top = 246 - height the box stands in full view,
+    its near edge where the big box has its own. boxes: a size for every box
+    of the video, [(width, height), ...] or [(width, height, top), ...] — one
+    entry per box of pads_per_box — instead of the one box_size (the setup
+    pictures are taken with box_size / box_top). pad_width: (min, max) width
+    of the pads in pixels; by default a pad is at most 0.6 of the box wide,
+    so it always lies INTO the box. Give e.g. (168, 196) with a small box and
+    the pad lies OVER the whole box and hides it. stray_pull: between boxes,
+    while the spot is empty, the packer pulls the pad out and takes it away
+    (for something else) — not a box, and not a pad of any box; the next box
+    comes stray_wait_s later.
     """
     rng = np.random.default_rng(seed)
     prng = random.Random(seed)
     bg = _background(rng)
     noise = [rng.normal(0, noise_sigma, (H, W, 1)).astype(np.int16) for _ in range(8)]
     bw, bh = box_size
+    btop = BOX_TOP if box_top is None else int(box_top)
+    sizes = []                                  # (width, height, top) of every box
+    for k in range(len(pads_per_box)):
+        if boxes is None:
+            sizes.append((bw, bh, btop))
+        else:
+            e = tuple(boxes[k])
+            sizes.append((int(e[0]), int(e[1]), int(e[2]) if len(e) > 2 else btop))
     park_x = OUTLET_X - bw // 2 - 6
-    near_y = BOX_TOP + bh                       # the box's edge towards the machine
+    near_y = btop + bh                          # the box's edge towards the machine
+    # (bw, bh, btop, park_x and near_y are those of the box being packed:
+    # run_box sets them for every box)
 
     def S(sec: float) -> int:
         return max(1, int(round(sec * fps)))
 
     def new_hang() -> dict:
-        w = int(min(prng.randint(168, 196), 0.6 * bw))
+        if pad_width is not None:
+            w = prng.randint(int(pad_width[0]), int(pad_width[1]))
+        else:
+            w = int(min(prng.randint(168, 196), 0.6 * bw))
         full = OUTLET_Y - prng.randint(26, 100)             # its end lies far in the box
         tex, mask = _hang_texture(w, full, rng)
         return {"tex": tex, "mask": mask, "len": 0.0, "dx": float(prng.randint(-7, 7)),
@@ -229,7 +270,9 @@ def generate_real_station_video(path: Optional[str], pads_per_box=(3, 2), fps: i
         return {
             "box": None if state["box"] is None else dict(
                 x=state["box"]["x"], color=state["box"]["color"],
-                contents=list(state["box"]["contents"])),
+                contents=list(state["box"]["contents"]),
+                n=state["box"]["n"], parked=state["box"]["parked"],
+                w=state["box"]["w"], h=state["box"]["h"], top=state["box"]["top"]),
             "hang": None if h is None else dict(h),
             "hand": state["hand"], "carry": state["carry"], "body": state["body"],
         }
@@ -318,10 +361,12 @@ def generate_real_station_video(path: Optional[str], pads_per_box=(3, 2), fps: i
         move_hand(start, grab, 0.45)
         emit(S(0.2), lambda i, n: state.__setitem__("hand", (grab[0] + (i % 2), grab[1])))
         # pull the whole pad out of the machine and bunch it into the box
-        tex, mask = _blob_texture(prng.randint(104, 136), prng.randint(80, 104), rng)
+        tex, mask = _blob_texture(min(prng.randint(104, 136), max(40, bw - 30)),
+                                  min(prng.randint(80, 104), max(30, bh - 26)), rng)
         tx = prng.randint(14, max(15, bw - 14 - mask.shape[1]))
-        ty = prng.randint(52, max(53, bh - 16 - mask.shape[0]))
-        target = (box["x"] + tx + mask.shape[1] / 2, BOX_TOP + ty + mask.shape[0] / 2 - 8)
+        ty0 = min(52, max(8, bh - 17 - mask.shape[0]))
+        ty = prng.randint(ty0, max(ty0 + 1, bh - 16 - mask.shape[0]))
+        target = (box["x"] + tx + mask.shape[1] / 2, btop + ty + mask.shape[0] / 2 - 8)
         out = OUTLET_Y - near_y + 40.0               # until its tail is in the box
 
         def pull(i, n):
@@ -337,6 +382,23 @@ def generate_real_station_video(path: Optional[str], pads_per_box=(3, 2), fps: i
         if stay_hand and not last:
             return                              # waits in the box for the next pad
         move_hand(target, rest_point(), 0.4)
+        state["hand"] = None
+
+    def pull_away() -> None:
+        """Take the pad away while no box stands at the spot."""
+        h = wait_for_pad()
+        grab = (OUTLET_X + h["dx"], OUTLET_Y - full_len(h) + 60.0)
+        move_hand(rest_point(), grab, 0.45)
+        emit(S(0.15), lambda i, n: state.__setitem__("hand", (grab[0] + (i % 2), grab[1])))
+        out = OUTLET_Y + 60.0                        # until its tail is out of the picture
+
+        def pull(i, n):
+            f = (i + 1) / n
+            h["pull"] = out * f * f
+            state["hand"] = (grab[0], _ease(grab[1], -60.0, f))
+        emit(S(0.5), pull)
+        state["hang"] = None
+        emerge["delay"] = S(emerge_delay_s) if emerge_delay_s > 0 else 0
         state["hand"] = None
 
     def brush_pad() -> None:
@@ -358,24 +420,31 @@ def generate_real_station_video(path: Optional[str], pads_per_box=(3, 2), fps: i
     def rearrange_pad(box: dict) -> None:
         """Push the last pad somewhere else in the box: a reach, but no pad."""
         tex, mask, tx, ty = box["contents"][-1]
-        at = (box["x"] + tx + mask.shape[1] / 2, BOX_TOP + ty + mask.shape[0] / 2 - 8)
+        at = (box["x"] + tx + mask.shape[1] / 2, btop + ty + mask.shape[0] / 2 - 8)
         move_hand(rest_point(), at, 0.45)
         nx = min(max(15, bw - 14 - mask.shape[1]), max(14, tx + prng.choice([-1, 1]) * 30))
-        ny = min(max(53, bh - 16 - mask.shape[0]), max(52, ty + prng.randint(-16, 16)))
+        ty0 = min(52, max(8, bh - 17 - mask.shape[0]))
+        ny = min(max(ty0 + 1, bh - 16 - mask.shape[0]), max(ty0, ty + prng.randint(-16, 16)))
         box["contents"][-1] = (tex, mask, nx, ny)
-        to = (box["x"] + nx + mask.shape[1] / 2, BOX_TOP + ny + mask.shape[0] / 2 - 8)
+        to = (box["x"] + nx + mask.shape[1] / 2, btop + ny + mask.shape[0] / 2 - 8)
         move_hand(at, to, 0.3)
         emit(S(0.3), lambda i, n: state.__setitem__("hand", (to[0] + (i % 3) - 1, to[1])))
         move_hand(to, rest_point(), 0.4)
         state["hand"] = None
 
     def run_box(n_pads: int) -> float:
+        nonlocal bw, bh, btop, park_x, near_y
+        bw, bh, btop = sizes[len(truth_pads) - 1]
+        park_x = OUTLET_X - bw // 2 - 6
+        near_y = btop + bh
         color = (84 + prng.randint(-6, 6), 124 + prng.randint(-6, 6),
                  152 + prng.randint(-6, 6))
-        box = {"x": -bw - 40, "color": color, "contents": []}
+        box = {"x": -bw - 40, "color": color, "contents": [],
+               "n": len(truth_pads) - 1, "parked": False, "w": bw, "h": bh, "top": btop}
         state["box"] = box
         t_in = len(frames)
         slide_box(-bw - 40, park_x, 1.0, drag=46.0)
+        box["parked"] = True
         if settle_s > 0:
             wait(settle_s)
         for k in range(n_pads):
@@ -391,6 +460,7 @@ def generate_real_station_video(path: Optional[str], pads_per_box=(3, 2), fps: i
         if end_s > 0:
             wait(end_s)
         t_out = len(frames)
+        box["parked"] = False
         slide_box(box["x"], W + 40, 1.0, drag=52.0)
         state["box"] = None
         return (t_out + S(0.5) - (t_in + S(0.5))) / fps
@@ -410,6 +480,9 @@ def generate_real_station_video(path: Optional[str], pads_per_box=(3, 2), fps: i
             step_in()
         else:
             wait(box_gap_s)
+        if stray_pull and i < len(pads_per_box) - 1:
+            pull_away()
+            wait(stray_wait_s)
     if packer and state["body"] is not None:
         step_out()
     wait(4.0)
@@ -419,11 +492,15 @@ def generate_real_station_video(path: Optional[str], pads_per_box=(3, 2), fps: i
         # the pad lying there, an empty box under that same pad, and the box
         # with the next pad.
         Path(setup_dir).mkdir(parents=True, exist_ok=True)
+        bw, bh = box_size
+        btop = BOX_TOP if box_top is None else int(box_top)
+        park_x = OUTLET_X - bw // 2 - 6
         srng = np.random.default_rng(seed + 1000)
         pad_a = dict(frames[0]["hang"])
         color = (84, 124, 152)
         base = {"box": None, "hang": pad_a, "hand": None, "carry": None, "body": None}
-        with_box = dict(base, box={"x": park_x, "color": color, "contents": []},
+        with_box = dict(base, box={"x": park_x, "color": color, "contents": [],
+                                   "n": 0, "parked": True, "w": bw, "h": bh, "top": btop},
                         hang=dict(pad_a, shear=5.0))
         tex_b, mask_b = _hang_texture(int(pad_a["mask"].shape[1] * 0.96),
                                       int(pad_a["mask"].shape[0] * 0.9), srng)
@@ -446,8 +523,22 @@ def generate_real_station_video(path: Optional[str], pads_per_box=(3, 2), fps: i
             f = frame.astype(np.int16) * gain + noise[fi % len(noise)]
             out.write(np.clip(f, 0, 255).astype(np.uint8))
         out.release()
+    # What every frame shows, for checking the picture taken of each box:
+    # which box stands at the spot (-1: none) and whether it stands still
+    # there, how many pads are in it, whether a hand is in the picture (more
+    # than its fingertips at the edge), and whether a pad lies from the
+    # machine over the box.
+    info = []
+    for st in frames:
+        b, h = st["box"], st["hang"]
+        tip = None if h is None else OUTLET_Y - h["pull"] - min(h["mask"].shape[0], h["len"])
+        info.append({"box": b["n"] if b else -1, "parked": bool(b and b["parked"]),
+                     "pads_in": len(b["contents"]) if b else 0,
+                     "hand": st["hand"] is not None and st["hand"][1] > 0,
+                     "pad_over_box": (b is not None and h is not None and h["len"] > 0
+                                      and tip < b["top"] + b["h"])})
     return {"boxes": len(truth_pads), "pads": truth_pads, "pack_seconds": truth_secs,
-            "frames": len(frames), "fps": fps}
+            "frames": len(frames), "fps": fps, "frame_info": info}
 
 
 def main() -> int:

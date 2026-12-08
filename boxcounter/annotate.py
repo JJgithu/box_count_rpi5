@@ -131,6 +131,8 @@ def draw_station_overlay(frame: np.ndarray, ov: dict, total: int, fps: float,
         ix, iy, iw, ih = s["interior"]
         cv2.rectangle(out, (ix, iy), (ix + iw, iy + ih), color, 1)
         label = f"BOX  {s['pads']} pads  {s['elapsed_s']:.0f}s"
+        if s.get("hidden"):
+            label = "UNDER THE PAD: " + label
         if s["hand_in"]:
             label += "  HAND"
         ty = y + h + 18 if y + h + 22 < fh else max(14, y - 8)
