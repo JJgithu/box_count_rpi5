@@ -698,7 +698,7 @@ def test_picture_choice_open_box_first_and_nothing_once_the_box_moved(tmp_path):
     # Put aside when hands went to work in the box, and no calm moment
     # followed: they had come for the box. Better than its busy last moments.
     s.shot_old = (6.5, shade(4), "from before the last reach into the box", "shot_open")
-    s.shot_ring.append((9.0, 500, 1.0, shade(5)))
+    s.shot_ring.append((9.0, 500, 1.0, shade(5), False))
     frame, note, when = mon._photo_pick(s)
     assert frame[0, 0, 0] == 4 and "at rest" in note
     s.photo_after = 6.4     # ... unless its last pad was not in yet

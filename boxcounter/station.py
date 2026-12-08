@@ -543,7 +543,8 @@ class _Session:
     # lying over it (or not known). shot_old: (t, frame, why, which) of the
     # newest one put aside because hands were at work in the box after it,
     # or a pad went in.
-    # shot_ring: (t, movement, coverage, frame) of its last moments in place.
+    # shot_ring: (t, movement, coverage, frame, nothing lying over it) of its
+    # last moments in place.
     shot_open: Optional[Tuple[float, np.ndarray]] = None
     shot_leave: Optional[Tuple[float, np.ndarray]] = None
     shot_rest: Optional[Tuple[float, np.ndarray]] = None
@@ -1541,9 +1542,9 @@ class StationMonitor:
         moving = motion[y:y + h, x:x + w]
         stir = int(np.count_nonzero(moving))
         s.stirs.append(stir)
-        if not s.shot_ring or tr - s.shot_ring[-1][0] >= _PHOTO_RING_S - 1e-6:
-            s.shot_ring.append((tr, stir, s.cov, frame))
         clear = self._view_clear(s)
+        if not s.shot_ring or tr - s.shot_ring[-1][0] >= _PHOTO_RING_S - 1e-6:
+            s.shot_ring.append((tr, stir, s.cov, frame, clear))
         if clear or (s.sliding_since is not None
                      and tr - s.sliding_since > _PHOTO_SLIDE_S):
             s.sliding_since = None
@@ -1706,6 +1707,8 @@ class StationMonitor:
                 # ... and of those the last few: the later, the further in
                 # the pad is.
                 last = [r for r in ring if r[0] >= after][-5:]
+                # (with nothing lying over the box, if it was seen that way)
+                last = [r for r in last if r[4]] or last
                 if last:
                     best = min(reversed(last), key=lambda r: r[1])
                     return (best[3], "no calm moment after the last pad: hands still at work",
