@@ -668,13 +668,6 @@ class StationMonitor:
             stretch[oy:oy + oh, ox:ox + ow] = True
             self.band_mask = band
             self.lane_mask = lane
-            # (the pad as wide as it comes, lying askew, and the blur of its
-            # movement: for telling hands from the pad sliding in)
-            wide = np.zeros((self.wh, self.ww), bool)
-            wx, wy, ww_, wh_ = outlet_lane(cfg.outlet_zone, self.ww, self.wh, toward,
-                                           share=_PHOTO_PATH)
-            wide[max(0, wy):wy + wh_, max(0, wx):wx + ww_] = True
-            self.path_mask = wide
             self.spot_mask = (self.zone_mask | (lane & self.roi_mask)) & ~stretch
             self.side_mask = self.zone_mask & ~band & ~stretch
             # how far a point is from the middle of the pad's path
@@ -682,6 +675,18 @@ class StationMonitor:
             upright = (abs(toward[1] * self.wh - (oy + oh / 2.0))
                        >= abs(toward[0] * self.ww - (ox + ow / 2.0)))
             self._upright = bool(upright)
+            # The pad as wide as it comes, lying askew, with the blur of its
+            # movement, all the way from the machine to the picture edge:
+            # for telling hands from the pad sliding in.
+            wide = np.zeros((self.wh, self.ww), bool)
+            wx, wy, ww_, wh_ = outlet_lane(cfg.outlet_zone, self.ww, self.wh, toward,
+                                           share=_PHOTO_PATH)
+            wide[max(0, wy):wy + wh_, max(0, wx):wx + ww_] = True
+            if upright:                          # ... and on through the stretch
+                wide[oy:oy + oh, max(0, wx):wx + ww_] = True
+            else:
+                wide[max(0, wy):wy + wh_, ox:ox + ow] = True
+            self.path_mask = wide
             if upright:                          # the pad runs up/down the picture
                 self._path_c = ox + ow / 2.0
                 self._off_path = np.abs(xs - self._path_c).astype(np.float32)
