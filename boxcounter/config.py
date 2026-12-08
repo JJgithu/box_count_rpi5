@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List, Optional
@@ -183,12 +184,20 @@ class StationConfig:
     leaves — sliding either way along the rollers, or lifted off. A box is
     something that differs from the empty spot, stays perfectly still (hands
     never do), is big enough and cardboard-coloured, and sits in the zone.
-    It is counted when it leaves; pads are counted per reach into it.
+    It is counted when it leaves. Pads are counted at the machine, as each
+    one is pulled out (where the camera does not see that: per reach into
+    the box). One setup serves boxes of every size: a big one is found
+    beside the pad that lies into it, a small one under it (boxes_under_pad).
     """
-    # Where the box sits while it is packed, [x, y, w, h] fractions of the
-    # frame. A box is only accepted with its centre inside this rectangle, so
-    # boxes queued beside the spot are ignored. tools/station_setup.py
-    # measures the real spot.
+    # The name or number of this packing station ("3", "Line 3"). It is put
+    # in front of the file name of every picture of a packed box, so pictures
+    # from several stations can be told apart. "" = no name.
+    name: str = ""
+    # Where boxes are looked for, [x, y, w, h] fractions of the frame; a box
+    # is only accepted with its centre inside. tools/station_setup.py
+    # measures it: with the stretch of paper found (outlet_zone) it is
+    # everything on the box side of the machine, so that boxes of every size
+    # fit; otherwise the spot of the setup's box plus a margin.
     zone: List[float] = field(default_factory=lambda: [0.15, 0.10, 0.70, 0.80])
     work_width: int = 320             # analysis resolution (pixels wide)
     learn_frames: int = 20            # frames averaged into the empty-spot image
@@ -218,19 +227,23 @@ class StationConfig:
     # -- pads ----------------------------------------------------------------
     count_pads: bool = True
     # How pads are counted:
+    #   outlet = at the paper machine: the stretch of paper between machine
+    #            and box (outlet_zone) is watched; the paper gone from it, or
+    #            a clearly different pad lying there, is one pad pulled out.
     #   reach  = every reach into the box that leaves the box looking
     #            different (needs a short pause, about half a second, with no
     #            hand over the box between pads).
-    #   outlet = experimental: at the paper machine — every time a new pad
-    #            has come out of the outlet and hangs still, one pad was taken
-    #            (needs outlet_zone). Can miscount when the hanging pad covers
-    #            part of the box from the camera's point of view.
-    #   auto   = reach.
+    #   auto   = outlet where outlet_zone is measured, otherwise reach.
     pad_method: str = "auto"
-    # Where pads hang out of the machine, [x, y, w, h] fractions of the
-    # picture; [] = not measured (tools/station_setup.py step 3). That area
-    # is left out when looking for the box and for hands over it.
+    # The stretch of paper between the machine and the box, [x, y, w, h]
+    # fractions of the picture; [] = not measured (tools/station_setup.py
+    # step 3). It, and the pad's lane on from it, is left out when looking
+    # for the box.
     outlet_zone: List[float] = field(default_factory=list)
+    # Where the box stands, seen from that stretch: [x, y] fractions of the
+    # picture (the middle of the setup's box). The pad runs from the machine
+    # towards it. [] = not measured: then it is worked out from the zone.
+    outlet_toward: List[float] = field(default_factory=list)
     # Share of the outlet zone that must look different once the new pad
     # hangs still, to count as one pad taken.
     outlet_min_change: float = 0.15
@@ -266,6 +279,32 @@ class StationConfig:
 
 
 @dataclass
+class PhotosConfig:
+    """One picture of every packed box (counting.mode: station).
+
+    The picture is saved the moment the box is counted, in a folder per day,
+    and its file name tells the box, its pads and its pack time:
+    2026-12-08_143107_box42_3pads_17s.jpg (see boxcounter/photos.py).
+    """
+    enabled: bool = True
+    # Which moment is kept as the picture of a box:
+    #   open = the last moment after its last pad that the box lay open to
+    #          the camera, no pad from the machine across it. A hand may
+    #          still be leaving the box in it.
+    #   calm = only moments with nothing moving at the box: never a hand in
+    #          the picture, but where the machine pushes the next pad out at
+    #          once, that pad lies across the box in it.
+    prefer: str = "open"
+    dir: str = ""                     # folder for the pictures; "" = <output.data_dir>/photos
+    jpeg_quality: int = 90            # 1..100; higher = sharper and bigger files
+    # Delete pictures older than this many days; 0 = keep them.
+    keep_days: int = 0
+    # Never fill the disk: with less free space than this (megabytes) the
+    # oldest pictures are deleted to make room; 0 = no check.
+    min_free_mb: int = 500
+
+
+@dataclass
 class OutputConfig:
     data_dir: str = "data"
     sqlite: bool = True
@@ -298,6 +337,7 @@ class AppConfig:
     counting: CountingConfig = field(default_factory=CountingConfig)
     packing: PackingConfig = field(default_factory=PackingConfig)
     station: StationConfig = field(default_factory=StationConfig)
+    photos: PhotosConfig = field(default_factory=PhotosConfig)
     output: OutputConfig = field(default_factory=OutputConfig)
     gpio: GpioConfig = field(default_factory=GpioConfig)
     web: WebConfig = field(default_factory=WebConfig)
@@ -315,6 +355,27 @@ def _build(dc_cls, data: dict, path: str):
         log.warning("Ignoring unknown config key '%s.%s'", path, key)
     kwargs = {k: v for k, v in data.items() if k in names}
     return dc_cls(**kwargs)
+
+
+STATION_NAME_MAX = 40       # it becomes part of every picture's file name
+
+
+def _as_text(value):
+    """A setting that is text, as the YAML file may give it: a bare number
+    ("name: 3") arrives as a number and an empty one ("name:") as nothing.
+    Anything else that is not text is left for _validate to turn down."""
+    if value is None:
+        return ""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return str(value)
+    if isinstance(value, str):
+        return value.strip()
+    return value
+
+
+def _is_number(value) -> bool:
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and math.isfinite(value))
 
 
 def _validate(cfg: AppConfig) -> None:
@@ -368,6 +429,10 @@ def _validate(cfg: AppConfig) -> None:
         errors.append("station: need 0 < min_box_frac < max_box_frac <= 1")
     if st.pad_method not in ("auto", "outlet", "reach"):
         errors.append(f"station.pad_method must be auto|outlet|reach, got '{st.pad_method}'")
+    ot = st.outlet_toward
+    if not (isinstance(ot, (list, tuple)) and len(ot) in (0, 2)
+            and all(_is_number(v) and 0.0 <= v <= 1.0 for v in ot)):
+        errors.append("station.outlet_toward must be [x, y] fractions of the picture, or []")
     oz = st.outlet_zone
     if oz:
         if len(oz) != 4 or not all(isinstance(v, (int, float)) for v in oz):
@@ -399,6 +464,26 @@ def _validate(cfg: AppConfig) -> None:
                  "relearn_seconds", "outlet_quiet_seconds"):
         if getattr(st, name) <= 0:
             errors.append(f"station.{name} must be > 0")
+    if not isinstance(st.name, str):
+        errors.append('station.name must be a name or a number, in quotes: '
+                      '"3" or "Line 3"')
+    elif len(st.name) > STATION_NAME_MAX:
+        errors.append(f"station.name must be at most {STATION_NAME_MAX} characters")
+
+    ph = cfg.photos
+    if not isinstance(ph.enabled, bool):
+        errors.append("photos.enabled must be true or false")
+    if ph.prefer not in ("open", "calm"):
+        errors.append(f"photos.prefer must be open|calm, got '{ph.prefer}'")
+    if not isinstance(ph.dir, str):
+        errors.append('photos.dir must be a folder, or "" for the photos '
+                      'folder inside output.data_dir')
+    if not _is_number(ph.jpeg_quality) or not (1 <= ph.jpeg_quality <= 100):
+        errors.append(f"photos.jpeg_quality must be between 1 and 100, got {ph.jpeg_quality}")
+    if not _is_number(ph.keep_days) or ph.keep_days < 0:
+        errors.append("photos.keep_days must be >= 0 (0 = keep the pictures)")
+    if not _is_number(ph.min_free_mb) or ph.min_free_mb < 0:
+        errors.append("photos.min_free_mb must be >= 0 (0 = no check)")
 
     if cfg.counting.axis not in ("x", "y"):
         errors.append(f"counting.axis must be x|y, got '{cfg.counting.axis}'")
@@ -466,9 +551,12 @@ def load_config(path: str | Path) -> AppConfig:
         counting=_build(CountingConfig, raw.get("counting"), "counting"),
         packing=_build(PackingConfig, raw.get("packing"), "packing"),
         station=_build(StationConfig, raw.get("station"), "station"),
+        photos=_build(PhotosConfig, raw.get("photos"), "photos"),
         output=_build(OutputConfig, raw.get("output"), "output"),
         gpio=_build(GpioConfig, raw.get("gpio"), "gpio"),
         web=_build(WebConfig, raw.get("web"), "web"),
     )
+    cfg.station.name = _as_text(cfg.station.name)
+    cfg.photos.dir = _as_text(cfg.photos.dir)
     _validate(cfg)
     return cfg

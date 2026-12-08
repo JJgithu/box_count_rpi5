@@ -67,13 +67,11 @@ class _Timeline:
     def __init__(self, mon: StationMonitor, fps: float):
         self.fps = fps
         self.rect = mon.to_full(mon.mouth)
-        zx0, zy0, zx1, zy1 = mon.zone
-        ox, oy, ow, oh = mon.outlet
-        # which way the pad runs: towards the box
-        self.upright = (abs((zy0 + zy1) / 2 - (oy + oh / 2))
-                        >= abs((zx0 + zx1) / 2 - (ox + ow / 2)))
+        # which way the pad runs: towards the box (as the counter has it)
+        self.upright = mon._upright
         self.cols: List[np.ndarray] = []
         self.paper: List[float] = []
+        self.bare: List[bool] = []
         self.moving: List[float] = []
         self.box: List[bool] = []
 
@@ -84,16 +82,19 @@ class _Timeline:
         self.cols.append(cv2.resize(along.astype(np.uint8), (1, self.KYMO),
                                     interpolation=cv2.INTER_AREA))
         self.paper.append(float(brown_mask(crop).mean()))
+        # (bare as the counter itself judges it: no paper on the stretch,
+        # or none on its end right at the machine)
+        self.bare.append(bool(mon.learned and not mon._o_paper_now))
         self.moving.append(float(mon._o_recent[-1]) if mon._o_recent else 0.0)
         self.box.append(mon.present_session() is not None)
 
     def bare_moments(self) -> List[str]:
         """'12.40s  no paper for 0.63 s' for every time the stretch was bare."""
         out, start = [], None
-        for i, p in enumerate(self.paper + [1.0]):
-            if p < 0.5 and start is None:
+        for i, bare in enumerate(self.bare + [False]):
+            if bare and start is None:
                 start = i
-            elif p >= 0.5 and start is not None:
+            elif not bare and start is not None:
                 if i - start >= 2:
                     out.append(f"{start / self.fps:7.2f}s  no paper between machine and "
                                f"box for {(i - start) / self.fps:.2f} s")

@@ -5,9 +5,11 @@ things that are easy to send: a block of text and one picture.
 
 Prints (and saves to data/report/report.txt):
   - the version and the station settings in use,
+  - the pictures of the packed boxes: whether they are taken, the folder,
+    how many there are and the newest one,
   - the counter's last decisions from data/boxcounter.log: every box, every
-    pad, and every time something at the spot was NOT taken as a box, with
-    the reason.
+    pad, every picture, and every time something at the spot was NOT taken
+    as a box, with the reason.
 
 Writes data/report/setup.jpg: the pictures the setup took (empty spot, box,
 next pad, result) side by side — what the camera actually sees.
@@ -35,11 +37,12 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from boxcounter.config import load_config                # noqa: E402
+from boxcounter.photos import PhotoFolder, photo_dir     # noqa: E402
 
 DECISION = re.compile(
     r"Box |Outlet|Ignoring|not taken as a box|Learned|re-learn|abandon|gave up|"
     r"Repaired|Not counted|Locked exposure|Manual exposure|Picamera2 started|"
-    r"Flicker|ERROR|WARNING|Traceback")
+    r"Flicker|[Pp]icture|ERROR|WARNING|Traceback")
 
 
 def version() -> str:
@@ -61,6 +64,22 @@ def decisions(log_path: Path, limit: int) -> list:
             with p.open(errors="replace") as fh:
                 lines += [ln.rstrip("\n") for ln in fh if DECISION.search(ln)]
     return lines[-limit:]
+
+
+def pictures(cfg) -> str:
+    """The pictures of the packed boxes in one line: on or off, the folder,
+    how many there are and the newest. Only looks at the folder."""
+    if cfg.counting.mode != "station":
+        return "off (pictures of the boxes are taken in station mode only)"
+    folder = PhotoFolder(photo_dir(cfg.photos, cfg.output.data_dir))
+    newest = folder.recent(1)
+    have = (f"{folder.count()} pictures, newest {newest[0]['name']}"
+            if newest else "")
+    if not cfg.photos.enabled:
+        return ("off (photos: enabled is false)"
+                + (f"; {folder.dir} still holds {have}" if have else ""))
+    return (f"on (prefer {cfg.photos.prefer}) -> {folder.dir}: "
+            f"{have or 'no pictures yet'}")
 
 
 def montage(data_dir: Path, out: Path) -> bool:
@@ -101,17 +120,21 @@ def main() -> int:
         f"version : {version()}",
         f"made    : {time.strftime('%Y-%m-%d %H:%M')}",
         f"mode    : {cfg.counting.mode}",
+        f"name    : {st.name or '(this station has no name)'}",
         f"camera  : {cam.source} {cam.width}x{cam.height} @ {cam.fps} fps, "
         f"flicker_hz {cam.flicker_hz}, lock_exposure {cam.lock_exposure}",
         f"roi     : {cfg.processing.roi}",
         f"zone    : {st.zone}",
-        f"box     : {st.min_box_frac} .. {st.max_box_frac} of the picture, colour {st.box_color}",
-        f"outlet  : {st.outlet_zone if st.outlet_zone else 'not measured'}",
+        f"box     : {st.min_box_frac} .. {st.max_box_frac} of the picture, colour {st.box_color},"
+        f" under the pad {'on' if st.boxes_under_pad else 'off'}",
+        f"outlet  : {st.outlet_zone if st.outlet_zone else 'not measured'}"
+        + (f", the box towards {st.outlet_toward}" if st.outlet_toward else ""),
         f"pads    : {'off' if not st.count_pads else st.pad_method}"
         f" (quiet {st.quiet_seconds}, pad_min_change {st.pad_min_change},"
         f" outlet_quiet {st.outlet_quiet_seconds})",
         f"timing  : confirm {st.confirm_seconds}/{st.confirm_busy_seconds}, "
         f"depart {st.depart_seconds}, min_pack {st.min_pack_seconds}",
+        f"photos  : {pictures(cfg)}",
         "",
         f"--- last decisions ({data / 'boxcounter.log'}) ---",
     ]

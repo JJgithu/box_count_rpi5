@@ -163,6 +163,13 @@ def _render(bg: np.ndarray, st: dict, bw: int, bh: int) -> np.ndarray:
                   b.get("top", BOX_TOP))
     if st["hang"] is not None:
         _draw_hang(frame, st["hang"])
+    if st.get("lean") is not None:
+        # a forearm in a dark sleeve across the paper, right at the machine
+        j = st["lean"]
+        cv2.rectangle(frame, (OUTLET_X - 190 + j, OUTLET_Y - 46),
+                      (OUTLET_X + 78 + j, OUTLET_Y - 4), (42, 38, 36), -1)
+        cv2.ellipse(frame, (OUTLET_X + 96 + j, OUTLET_Y - 25), (26, 20), 0, 0, 360,
+                    (112, 148, 196), -1)
     if st["body"] is not None:
         _draw_body(frame, st["body"][0], st["body"][1])
     if st["hand"] is not None:
@@ -190,8 +197,10 @@ def generate_real_station_video(path: Optional[str], pads_per_box=(3, 2), fps: i
                                 box_top: Optional[int] = None,
                                 boxes: Optional[list] = None,
                                 pad_width: Optional[Tuple[int, int]] = None,
-                                stray_pull: bool = False, stray_wait_s: float = 7.0
-                                ) -> dict:
+                                stray_pull: bool = False, stray_wait_s: float = 7.0,
+                                fold_aside: bool = False, fold_s: float = 0.8,
+                                slide_s: float = 1.0, lean: bool = False,
+                                lean_s: float = 0.6) -> dict:
     """Write the video (path None: only the setup pictures); return the truth.
 
     gap_s: pause between pads (hand out of the box). settle_s / end_s: pause
@@ -220,7 +229,14 @@ def generate_real_station_video(path: Optional[str], pads_per_box=(3, 2), fps: i
     the pad lies OVER the whole box and hides it. stray_pull: between boxes,
     while the spot is empty, the packer pulls the pad out and takes it away
     (for something else) — not a box, and not a pad of any box; the next box
-    comes stray_wait_s later.
+    comes stray_wait_s later. fold_aside: the packer does not stuff the pad
+    straight into the box but pulls it out to one side, bunches it up there
+    for fold_s seconds — beside the box, in full view, while the machine may
+    already be pushing out the next pad — and then puts it in. slide_s: how
+    long a box takes to slide in, and to slide out. lean: between boxes,
+    while the spot is empty, someone's forearm lies across the paper right at
+    the machine for lean_s seconds (dark sleeve: the stretch looks bare
+    there, though the pad never moves) — no pad taken, and no box.
     """
     rng = np.random.default_rng(seed)
     prng = random.Random(seed)
@@ -275,6 +291,7 @@ def generate_real_station_video(path: Optional[str], pads_per_box=(3, 2), fps: i
                 w=state["box"]["w"], h=state["box"]["h"], top=state["box"]["top"]),
             "hang": None if h is None else dict(h),
             "hand": state["hand"], "carry": state["carry"], "body": state["body"],
+            "lean": state.get("lean"),
         }
 
     def tick() -> None:
@@ -368,14 +385,28 @@ def generate_real_station_video(path: Optional[str], pads_per_box=(3, 2), fps: i
         ty = prng.randint(ty0, max(ty0 + 1, bh - 16 - mask.shape[0]))
         target = (box["x"] + tx + mask.shape[1] / 2, btop + ty + mask.shape[0] / 2 - 8)
         out = OUTLET_Y - near_y + 40.0               # until its tail is in the box
+        # (fold_aside: pulled out to one side of the box first)
+        to = aside = target
+        if fold_aside:
+            to = aside = (OUTLET_X + prng.choice([-1, 1]) * prng.randint(150, 172),
+                          min(H - 150.0, max(70.0, target[1] + prng.randint(-10, 40))))
 
         def pull(i, n):
             f = (i + 1) / n
             h["pull"] = out * f * f
-            state["hand"] = (_ease(grab[0], target[0], f), _ease(grab[1], target[1], f) + (i % 2))
+            state["hand"] = (_ease(grab[0], to[0], f), _ease(grab[1], to[1], f) + (i % 2))
         emit(S(0.4), pull)
         state["hang"] = None
         emerge["delay"] = S(emerge_delay_s) if emerge_delay_s > 0 else 0
+        if fold_aside:
+            state["carry"] = (tex, mask)
+
+            def fold(i, n):
+                a = 2 * np.pi * (i + 1) / max(2, S(0.3))
+                state["hand"] = (aside[0] + 9 * np.sin(a), aside[1] + 6 * np.cos(1.7 * a))
+            emit(S(fold_s), fold)
+            move_hand(state["hand"], target, 0.3)
+            state["carry"] = None
         box["contents"].append((tex, mask, tx, ty))
         emit(S(hold_s), lambda i, n: state.__setitem__(
             "hand", (target[0] + (i % 3) - 1, target[1])))
@@ -443,7 +474,7 @@ def generate_real_station_video(path: Optional[str], pads_per_box=(3, 2), fps: i
                "n": len(truth_pads) - 1, "parked": False, "w": bw, "h": bh, "top": btop}
         state["box"] = box
         t_in = len(frames)
-        slide_box(-bw - 40, park_x, 1.0, drag=46.0)
+        slide_box(-bw - 40, park_x, slide_s, drag=46.0)
         box["parked"] = True
         if settle_s > 0:
             wait(settle_s)
@@ -461,7 +492,7 @@ def generate_real_station_video(path: Optional[str], pads_per_box=(3, 2), fps: i
             wait(end_s)
         t_out = len(frames)
         box["parked"] = False
-        slide_box(box["x"], W + 40, 1.0, drag=52.0)
+        slide_box(box["x"], W + 40, slide_s, drag=52.0)
         state["box"] = None
         return (t_out + S(0.5) - (t_in + S(0.5))) / fps
 
@@ -483,6 +514,12 @@ def generate_real_station_video(path: Optional[str], pads_per_box=(3, 2), fps: i
         if stray_pull and i < len(pads_per_box) - 1:
             pull_away()
             wait(stray_wait_s)
+        if lean and i < len(pads_per_box) - 1:
+            wait_for_pad()
+            wait(0.6)
+            emit(S(lean_s), lambda k, n: state.__setitem__("lean", (k % 3) - 1))
+            state["lean"] = None
+            wait(2.0)
     if packer and state["body"] is not None:
         step_out()
     wait(4.0)
@@ -525,14 +562,16 @@ def generate_real_station_video(path: Optional[str], pads_per_box=(3, 2), fps: i
         out.release()
     # What every frame shows, for checking the picture taken of each box:
     # which box stands at the spot (-1: none) and whether it stands still
-    # there, how many pads are in it, whether a hand is in the picture (more
-    # than its fingertips at the edge), and whether a pad lies from the
-    # machine over the box.
+    # there, how far it is from where it stands while it is packed (pixels),
+    # how many pads are in it, whether a hand is in the picture (more than
+    # its fingertips at the edge), and whether a pad lies from the machine
+    # over the box.
     info = []
     for st in frames:
         b, h = st["box"], st["hang"]
         tip = None if h is None else OUTLET_Y - h["pull"] - min(h["mask"].shape[0], h["len"])
         info.append({"box": b["n"] if b else -1, "parked": bool(b and b["parked"]),
+                     "off": abs(b["x"] - (OUTLET_X - b["w"] // 2 - 6)) if b else 0,
                      "pads_in": len(b["contents"]) if b else 0,
                      "hand": st["hand"] is not None and st["hand"][1] > 0,
                      "pad_over_box": (b is not None and h is not None and h["len"] > 0

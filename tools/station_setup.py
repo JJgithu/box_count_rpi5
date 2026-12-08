@@ -32,7 +32,7 @@ import argparse
 import sys
 import time
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -44,8 +44,8 @@ from boxcounter.camera import create_source             # noqa: E402
 from boxcounter.config import load_config               # noqa: E402
 from boxcounter.configedit import apply_to_file         # noqa: E402
 from boxcounter.station import (_WATCH_OTHER, brown_mask, foreground,   # noqa: E402
-                                outlet_end, outlet_lane, outlet_windows, paper_look,
-                                same_pad)
+                                outlet_end, outlet_lane, outlet_windows, pad_target,
+                                paper_look, same_pad)
 
 _CSI = "\x1b["
 _BOLD, _DIM, _RESET = f"{_CSI}1m", f"{_CSI}2m", f"{_CSI}0m"
@@ -287,7 +287,7 @@ def box_hidden_by(zone: List[float], res: dict,
 
 
 MIN_BOX = 0.06         # a box found beside the pad is at least this much of the picture
-SMALL_BOX = 0.05       # a box showing less than this beside the pad is no good for the setup
+SMALL_BOX = 0.08       # a box showing less than this beside the pad is no good for the setup
 
 
 def station_zone(zone: List[float], packing_zone: List[float], roi: List[float]
@@ -310,7 +310,11 @@ def station_zone(zone: List[float], packing_zone: List[float], roi: List[float]
         x1 = min(x1, ox + ow)
     else:
         x0 = max(x0, ox)
-    return [round(x0, 3), round(y0, 3), round(x1 - x0, 3), round(y1 - y0, 3)]
+    # (each edge rounded by itself: position and size rounded separately
+    # can add up to a hair more than the whole picture)
+    x0, y0 = round(x0, 3), round(y0, 3)
+    x1, y1 = min(1.0, round(x1, 3)), min(1.0, round(y1, 3))
+    return [x0, y0, round(max(0.0, x1 - x0), 3), round(max(0.0, y1 - y0), 3)]
 
 
 def pad_beside_lane(zone: List[float], packing_zone: List[float], res: dict,
@@ -351,6 +355,11 @@ def add_outlet(updates: dict, out: dict, res: dict, empty: Optional[np.ndarray] 
     if hidden > MAX_HIDDEN:
         return hidden
     updates["station.outlet_zone"] = out["zone"]
+    # (where the box stands, seen from the stretch: the pad runs towards it)
+    ww, wh = res["size"]
+    bx, by, bw, bh = res["bbox"]
+    updates["station.outlet_toward"] = [round((bx + bw / 2.0) / ww, 3),
+                                        round((by + bh / 2.0) / wh, 3)]
     box_zone = updates["station.zone"]
     updates["station.zone"] = station_zone(out["zone"], box_zone,
                                            roi or [0.0, 0.0, 1.0, 1.0])
@@ -361,7 +370,8 @@ def add_outlet(updates: dict, out: dict, res: dict, empty: Optional[np.ndarray] 
 
 
 def check_outlet(box: np.ndarray, after: np.ndarray, zone: List[float],
-                 packing_zone: List[float], res: dict) -> dict:
+                 packing_zone: List[float], res: dict,
+                 toward: Optional[List[float]] = None) -> dict:
     """Can pads be counted at the machine? The counter's own two tests, run
     on the pictures of step 2 (old pad) and step 3 (next pad): it must see
     paper on the stretch between machine and box in both, and it should
@@ -369,9 +379,10 @@ def check_outlet(box: np.ndarray, after: np.ndarray, zone: List[float],
     ww, wh = res["size"]
     fh, fw = box.shape[:2]
     sx, sy = fw / float(ww), fh / float(wh)
-    zx, zy, zw, zh = packing_zone
-    _, watch, mouth = outlet_windows(zone, ww, wh, (zx + zw / 2.0, zy + zh / 2.0))
-    end = outlet_end(zone, ww, wh, (zx + zw / 2.0, zy + zh / 2.0))
+    # (the same windows as the counter will use)
+    target = pad_target(packing_zone, zone, toward)
+    _, watch, mouth = outlet_windows(zone, ww, wh, target)
+    end = outlet_end(zone, ww, wh, target)
 
     def full(r):
         return (int(round(r[0] * sx)), int(round(r[1] * sy)),
@@ -394,6 +405,58 @@ def check_outlet(box: np.ndarray, after: np.ndarray, zone: List[float],
     out["tells_apart"] = bool(out["match"] <= _WATCH_OTHER)
     out["ok"] = out["paper"]
     return out
+
+
+def measure(empty: np.ndarray, box: np.ndarray, after: Optional[np.ndarray], cfg
+            ) -> Tuple[dict, Optional[dict], dict]:
+    """From the three pictures to the settings: (what analyse() found, the
+    settings to save or None, what happened). Everything the tool decides is
+    decided here, so that it can be tested without a camera.
+
+    What happened: "refused" ("" | "no box" | "hardly shows"), "stretch"
+    (the stretch of paper was found: pads are counted at the machine and
+    the settings are those of the station), "why" (why not: "no paper" |
+    "over the box" | "check failed" | ""), "out" (find_outlet's result),
+    "check" (check_outlet's), "hidden" (how much of the box the pad hides)."""
+    res = analyse(empty, box, cfg)
+    facts = {"refused": "", "stretch": False, "why": "", "out": None,
+             "check": None, "hidden": 0.0}
+    if not res["found"] or res["area_frac"] < 0.01:
+        facts["refused"] = "no box"
+        return res, None, facts
+    updates = propose(res, cfg)
+    base = dict(updates)
+    # Pads: at the machine if the camera sees the paper where it comes out,
+    # otherwise per reach into the box. (Always written, so an outlet
+    # measured for an earlier camera position does not linger.)
+    updates["station.outlet_zone"] = []
+    updates["station.outlet_toward"] = []
+    updates["station.pad_method"] = "auto"
+    out = find_outlet(box, after, cfg, res)
+    facts["out"] = out
+    if out is None or out["frac"] < 0.004 or min(out["px"]) < 8:
+        facts["why"] = "no paper"
+    else:
+        facts["hidden"] = add_outlet(updates, out, res, empty, cfg.processing.roi)
+        if not updates["station.outlet_zone"]:
+            facts["why"] = "over the box"
+        elif after is not None:
+            facts["check"] = check_outlet(box, after, out["zone"], updates["station.zone"],
+                                          res, updates["station.outlet_toward"])
+            if not facts["check"]["paper"]:
+                facts["why"] = "check failed"
+    facts["stretch"] = not facts["why"]
+    if not facts["stretch"]:
+        # Without the stretch the pad's lane is not known, and nothing can
+        # be told apart from a pad lying there but a box of about the size
+        # shown: the settings are those of that box.
+        updates.update(base)
+        updates["station.outlet_zone"] = []
+        updates["station.outlet_toward"] = []
+    elif res["area_frac"] < SMALL_BOX:
+        facts["refused"] = "hardly shows"
+        return res, None, facts
+    return res, updates, facts
 
 
 def save_pictures(out_dir: Path, empty, box, res, updates) -> Path:
@@ -533,10 +596,13 @@ def main() -> int:
     finally:
         grab.stop()
 
-    res = analyse(empty, box, cfg)
+    res, updates, facts = measure(empty, box, outlet_img, cfg)
     out_dir = Path(cfg.output.data_dir)
+    if outlet_img is not None:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        cv2.imwrite(str(out_dir / "setup_outlet.jpg"), outlet_img)
     _h("What the camera sees")
-    if not res["found"] or res["area_frac"] < 0.01:
+    if facts["refused"] == "no box":
         save_pictures(out_dir, empty, box, res, {"station.zone": [0, 0, 1, 1]})
         _bad("I can't see a box: the two pictures look the same.")
         print("  - Is the camera pointing at the packing spot?\n"
@@ -546,7 +612,7 @@ def main() -> int:
               "    than the pad; small boxes will count afterwards.\n"
               f"  - Pictures saved in {out_dir}/ (setup_empty.jpg, setup_box.jpg).")
         return 1
-    if res["area_frac"] < SMALL_BOX:
+    if facts["refused"] == "hardly shows":
         save_pictures(out_dir, empty, box, res, {"station.zone": [0, 0, 1, 1]})
         _bad(f"the box hardly shows: only {res['area_frac']:.0%} of the picture.")
         print("  Most of it is probably under the pad. Do the setup again with a\n"
@@ -556,23 +622,26 @@ def main() -> int:
               f"  Pictures saved in {out_dir}/ (setup_empty.jpg, setup_box.jpg).")
         return 1
 
-    updates = propose(res, cfg)
     frac = res["area_frac"]
+    stretch = facts["stretch"]
     show_ascii(res, box.shape, updates)
     print()
     _ok(f"box found: it fills {frac:.0%} of the picture")
-    if frac < 0.04:
+    if not stretch and frac < 0.04:
         _warn("that is small — the camera may be too far away to see pads go in.\n"
               "        Lower the camera or zoom in if you can.")
-    if frac > 0.85:
-        _warn("the box fills almost the whole picture — raise the camera a little\n"
-              "        so there is a margin of rollers around the box.")
-    if res["edges"]:
+    if res["edges"] and stretch:
+        _ok(f"it runs out of the picture at the {' and '.join(res['edges'])} edge: that is\n"
+            "        fine, boxes may be bigger than the picture")
+    elif res["edges"]:
         _warn(f"the box touches the {' and '.join(res['edges'])} edge of the picture.\n"
               "        It still counts, but turn or raise the camera so the whole\n"
               "        box (with its flaps) is in view if you can.")
     else:
         _ok("the whole box is in view")
+    if frac > 0.85 and not stretch:
+        _warn("the box fills almost the whole picture — raise the camera a little\n"
+              "        so there is a margin of rollers around the box.")
     if updates["station.box_color"] == "brown":
         _ok(f"cardboard colour recognised ({res['brown_frac']:.0%} of the box)")
     else:
@@ -585,43 +654,32 @@ def main() -> int:
               "        run the setup again.")
 
     # Pads: at the machine if the camera sees the paper where it comes out,
-    # otherwise per reach into the box. (Always written, so an outlet
-    # measured for an earlier camera position does not linger.)
-    updates["station.outlet_zone"] = []
-    updates["station.pad_method"] = "auto"
-    if outlet_img is not None:
-        out_dir.mkdir(parents=True, exist_ok=True)
-        cv2.imwrite(str(out_dir / "setup_outlet.jpg"), outlet_img)
-    out = find_outlet(box, outlet_img, cfg, res)
-    if out is None or out["frac"] < 0.004 or min(out["px"]) < 8:
+    # otherwise per reach into the box.
+    if facts["why"] == "no paper":
         _warn("I cannot see paper between the machine and the box. To count pads\n"
               "        at the machine, the camera must see the pad where it comes\n"
               "        out, with some rollers between the machine and the box.\n"
               "        Pads will be counted per reach into the box (less exact).")
+    elif facts["why"] == "over the box":
+        _warn("the paper found lies over the box, not between the machine and\n"
+              "        the box. Pads will be counted per reach into the box.")
+    elif facts["why"] == "check failed":
+        _warn("the stretch between machine and box does not show paper in both\n"
+              "        pictures — was the next pad out when you pressed Enter? Run\n"
+              "        the setup again to retry. Pads will be counted per reach for now.")
     else:
-        add_outlet(updates, out, res, empty, cfg.processing.roi)
-        if not updates["station.outlet_zone"]:
-            _warn("the paper found lies over the box, not between the machine and\n"
-                  "        the box. Pads will be counted per reach into the box.")
-        else:
-            _ok(f"paper found between the machine and the box ({out['frac']:.0%} of the "
-                "picture):\n        that stretch is watched for pads coming out")
-            if outlet_img is None:
-                _ok("pads will be counted at the machine: every pad pulled out counts once")
-            else:
-                chk = check_outlet(box, outlet_img, out["zone"], updates["station.zone"], res)
-                if not chk["paper"]:
-                    updates["station.outlet_zone"] = []
-                    _warn("that stretch does not show paper in both pictures — was the\n"
-                          "        next pad out when you pressed Enter? Run the setup again\n"
-                          "        to retry. Pads will be counted per reach for now.")
-                else:
-                    _ok("pads will be counted at the machine: every pad pulled out "
-                        "counts once")
-                    if not chk["tells_apart"]:
-                        print("        (The two pads look alike to the camera there. That is\n"
-                              "        fine as long as the rollers show for a moment between\n"
-                              "        one pad and the next.)")
+        _ok(f"paper found between the machine and the box ({facts['out']['frac']:.0%} of the "
+            "picture):\n        that stretch is watched for pads coming out")
+        _ok("pads will be counted at the machine: every pad pulled out counts once")
+        if facts["check"] is not None and not facts["check"]["tells_apart"]:
+            print("        (The two pads look alike to the camera there. That is\n"
+                  "        fine as long as the rollers show for a moment between\n"
+                  "        one pad and the next.)")
+    if not stretch:
+        _warn("without that stretch the settings are those of THIS box: only boxes\n"
+              f"        of about its size will count ({updates['station.min_box_frac']:.0%} to "
+              f"{updates['station.max_box_frac']:.0%} of the picture), and\n"
+              "        none that stands under the pad.")
 
     picture = save_pictures(out_dir, empty, box, res, updates)
     print(f"\n  Pictures saved: {picture} (the box in green, the packing zone\n"
@@ -630,7 +688,7 @@ def main() -> int:
     _h("Settings for this station")
     for key, value in updates.items():
         print(f"  {key:<24} {value}")
-    if updates.get("station.outlet_zone"):
+    if stretch:
         print(f"  {_DIM}(one setup for boxes of every size: a box is found beside the pad\n"
               f"   if at least {updates['station.min_box_frac']:.0%} of the picture shows of it there; a smaller\n"
               f"   one stands under the pad and is found each time the pad is\n"

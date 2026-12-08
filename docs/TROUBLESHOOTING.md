@@ -26,28 +26,43 @@ decided what it decided. The full guide is [STATION.md](STATION.md).
   - `it reaches in from the picture edge like an arm` — only a narrow part
     of the box is in the picture. Raise or turn the camera so the whole box
     with its flaps is in view (the setup tool reports this).
+  - `it stands beside the pad's path, not where a box is packed` — where
+    pads are counted at the machine, the box being packed is the one the pad
+    comes out into. A box beside it (waiting, put aside) is left alone. If
+    this is said of the box you are packing, the camera or the machine has
+    moved since the setup: run `python3 tools/station_setup.py` again.
 - No reason at all: the box stands outside `station.zone`, or the camera has
   moved since the setup. Run `python3 tools/station_setup.py` again.
 
 **A small box is not counted**
 - A box narrower than the pad stands under it and is found when the pad is
   pulled out: the log then says `Box under the pad, seen as the pad was
-  pulled out` and `now:` says `box under the pad: …`.
+  pulled out` (or `glimpsed`, where the next pad follows at once) and `now:`
+  says `box under the pad: …`.
 - No line `Outlet: a pad was taken` for that box: the stretch between the
   machine and the box never looked bare. Most likely the box stands on it
   (the `PAD` rectangle on the dashboard): leave a hand's width of rollers
   between the machine and the box.
 - `a pad was taken`, but no `Box under the pad`: the box was uncovered too
-  briefly, or was not seen sliding in. Record a clip of two such boxes and
-  send the sheet (STATION.md §6).
+  briefly, or was not seen sliding in from the side of the picture. Record
+  a clip of two such boxes and send the sheet (STATION.md §6).
 - `station.boxes_under_pad` must be `true` (the default).
+
+**A small box is counted twice, or two small boxes as one**
+- Twice: something was taken for the box leaving (the log says `Box N
+  (under the pad) left the spot` while it still stood there), or its spot
+  was taken for empty (`has left: its spot is empty`). Two as one: the
+  first was lifted off without sliding out sideways, and the next set down
+  the same way. Either way, record a clip of it and send the sheet
+  (STATION.md §6): that is the quickest way to get it right for your
+  station.
 
 **Pads too low or too high**
 - `python3 -m boxcounter --check` says how pads are counted: `at the
   machine` or `per reach into the box`. Per reach is not exact where the pad
   lies into the box (several pads count as one): run the setup again and
   make sure it says `pads will be counted at the machine`.
-- Counted at the machine: on the dashboard picture the `PAD OUTLET`
+- Counted at the machine: on the dashboard picture the `PAD` / `NO PAD`
   rectangle must lie on the paper between machine and box; it reads `PAD`
   (yellow) with paper on it and `NO PAD` (red) while it is bare. The log has
   a line for every pad, `Outlet: a pad was taken (…)`, and says how long the

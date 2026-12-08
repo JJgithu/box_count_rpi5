@@ -30,7 +30,8 @@ CREATE TABLE IF NOT EXISTS events (
     area REAL,
     direction INTEGER,
     pieces INTEGER,
-    pack_seconds REAL
+    pack_seconds REAL,
+    photo TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_events_ts ON events(ts);
 CREATE TABLE IF NOT EXISTS meta (
@@ -54,8 +55,10 @@ class CountStore:
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.execute("PRAGMA synchronous=NORMAL")
             self._conn.executescript(_SCHEMA)
-            # migrate pre-packing databases in place
-            for col, typ in (("pieces", "INTEGER"), ("pack_seconds", "REAL")):
+            # migrate older databases in place: from before packing (pieces,
+            # pack_seconds) and from before the pictures of the boxes (photo)
+            for col, typ in (("pieces", "INTEGER"), ("pack_seconds", "REAL"),
+                             ("photo", "TEXT")):
                 try:
                     self._conn.execute(f"ALTER TABLE events ADD COLUMN {col} {typ}")
                 except sqlite3.OperationalError:
@@ -81,10 +84,12 @@ class CountStore:
                     x, y, w, h = ev.bbox
                     self._conn.execute(
                         "INSERT INTO events (ts, iso, track_id, x, y, w, h, area,"
-                        " direction, pieces, pack_seconds) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                        " direction, pieces, pack_seconds, photo)"
+                        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                         (ev.ts, iso, ev.track_id, x, y, w, h, ev.area, ev.direction,
                          ev.pieces,
-                         round(ev.pack_seconds, 2) if ev.pack_seconds is not None else None))
+                         round(ev.pack_seconds, 2) if ev.pack_seconds is not None else None,
+                         ev.photo_file))
                     self._conn.commit()
         except Exception:
             log.exception("SQLite write failed; continuing without persisting event")
@@ -95,24 +100,36 @@ class CountStore:
                 log.exception("CSV write failed; continuing")
 
     # One row per counted box. The four columns that matter come first so the
-    # file is readable as-is in a spreadsheet; the rest is detection detail
-    # kept for diagnostics.
-    _CSV_HEADER = ["box", "timestamp", "pads", "pack_seconds",
+    # file is readable as-is in a spreadsheet, then the picture of the box
+    # (its path inside the picture folder, empty if there is none); the rest
+    # is detection detail kept for diagnostics.
+    _CSV_HEADER = ["box", "timestamp", "pads", "pack_seconds", "photo",
                    "track_id", "x", "y", "w", "h", "area", "direction"]
+    _CSV_MAX_VERSIONS = 50          # events_<day>_v50.csv: far beyond real use
+
+    def _csv_fits(self, path: Path) -> bool:
+        """True if rows can go into this file: it is not there yet, or it
+        starts with exactly today's header."""
+        if not path.exists():
+            return True
+        try:
+            with open(path, newline="") as f:
+                return next(csv.reader(f), None) == self._CSV_HEADER
+        except OSError:
+            return True
 
     def csv_path_for(self, ts: float) -> Path:
         """Path of the daily CSV a given timestamp belongs to."""
         day = datetime.fromtimestamp(ts).strftime("%Y-%m-%d")
         path = self.data_dir / f"events_{day}.csv"
-        # A day file left by an older version has a different header; roll to
-        # a sibling file instead of appending mismatched rows under it.
-        if path.exists():
-            try:
-                with open(path, newline="") as f:
-                    if next(csv.reader(f), None) != self._CSV_HEADER:
-                        path = self.data_dir / f"events_{day}_v2.csv"
-            except OSError:
-                pass
+        # A day file left by an older version has a different header; rows
+        # are never appended under a header they do not fit. The first of
+        # events_<day>.csv, events_<day>_v2.csv, events_<day>_v3.csv ... that
+        # fits is used.
+        version = 1
+        while not self._csv_fits(path) and version < self._CSV_MAX_VERSIONS:
+            version += 1
+            path = self.data_dir / f"events_{day}_v{version}.csv"
         return path
 
     def _append_csv(self, ev: CountEvent, iso: str) -> None:
@@ -128,6 +145,7 @@ class CountStore:
                 iso,
                 "" if ev.pieces is None else ev.pieces,
                 "" if ev.pack_seconds is None else round(ev.pack_seconds, 2),
+                ev.photo_file or "",
                 ev.track_id, x, y, w, h, int(ev.area), ev.direction])
 
     def summary(self) -> dict:
@@ -183,10 +201,12 @@ class CountStore:
             if self._conn is None:
                 return []
             rows = self._conn.execute(
-                "SELECT iso, track_id, w, h, direction, pieces, pack_seconds"
+                "SELECT iso, track_id, w, h, direction, pieces, pack_seconds, photo"
                 " FROM events ORDER BY id DESC LIMIT ?", (n,)).fetchall()
+        # photo: the picture of that box, its path inside the picture folder
         return [{"time": r[0], "track_id": r[1], "w": r[2], "h": r[3],
-                 "direction": r[4], "pieces": r[5], "pack_seconds": r[6]}
+                 "direction": r[4], "pieces": r[5], "pack_seconds": r[6],
+                 "photo": r[7]}
                 for r in rows]
 
     def close(self) -> None:

@@ -43,8 +43,16 @@ boxes stand, where the pad comes out), not the box:
 | **A picture** | One picture of every box as it stood packed, named after its pads and its seconds (section 7). |
 
 What is deliberately ignored:
-- **Everything outside the packing zone** — the packer standing right
-  against the box, people walking by, boxes waiting beside the spot.
+- **Everything outside the packing zone.** After a setup that found the
+  stretch of paper, the zone is the whole box side of the machine, so that
+  boxes of every size fit in it — the machine's own side of the picture is
+  outside.
+- **A box the pad does not come out into.** The box being packed stands in
+  the pad's path. One standing beside it — waiting its turn, or put aside
+  after packing — is not counted where it stands (`ignoring an object at the
+  spot: it stands beside the pad's path …`).
+- **The packer and people walking by**: not cardboard-coloured, and never
+  still for long.
 - **Hands and arms**: they do not stand still, they are smaller than a box,
   and an arm lying across a box is cut off its outline, not added to it.
 - **The pad lying from the machine into the box**: paper on cardboard
@@ -65,13 +73,17 @@ On the Pi:
 cd ~/box_count_rpi5
 cp config/config.yaml ~/config-before-station.yaml   # keep your old settings
 git checkout -- config/config.yaml                   # undo local edits so the
-git pull                                             #   update can come in
+git fetch origin                                     #   update can come in
+git checkout multiple_box_sizes                      # the branch this version is on
+git pull                                             # (its later updates)
 python3 -m boxcounter --check
 ```
 
-`--check` must say `counting : station`. (The `git checkout` line is needed
-because the setup tool edits `config/config.yaml` on the Pi and the update
-changes that file too.) **Then run the setup again** (next section): the
+`--check` must say `counting : station` and, once the setup has been run,
+show a line `sizes : one setup for every box size …`. (The `git checkout --`
+line is needed because the setup tool edits `config/config.yaml` on the Pi
+and the update changes that file too. To go back to the version before:
+`git checkout main`.) **Then run the setup again** (next section): the
 settings are measured afresh, including where the pads come out.
 
 If the counter runs as a service, stop it while setting up — only one program
@@ -114,10 +126,15 @@ of:
 It then draws what it found in the terminal (the box as `@#`, the packing
 zone as `:.:`) and tells you:
 
-- how much of the picture the box fills (good: roughly 10–60 %),
-- whether the whole box is in view (if it touches an edge, turn or raise the
-  camera if you can),
+- how much of the picture the box fills,
+- whether the whole box is in view (with the stretch of paper found, a box
+  that runs out of the picture is fine; without it, turn or raise the camera
+  if you can),
 - whether the box looks cardboard-coloured to the camera.
+
+If the stretch of paper was **not** found, the settings are those of the box
+you showed: only boxes of about that size count, and none that stands under
+the pad. The tool says so.
 
 Answer **Y** to save. A backup of the previous config is kept next to it
 (`config/config.backup-<date>.yaml`). The pictures are saved in `data/`
@@ -170,8 +187,9 @@ yellow `PAD` while paper lies on it, red `NO PAD` while it is bare. Pull a
 pad out and watch it: it should turn red for a moment and yellow again when
 the next pad has come — and the box's pad count goes up by one.
 
-The CSV (one row per box: box number, time, pads, pack seconds) is in
-`data/events_<date>.csv`, exactly as before.
+The CSV (one row per box: box number, time, pads, pack seconds, and the
+picture of the box) is in `data/events_<date>.csv`. On the day of the update
+it continues in `events_<date>_v2.csv`, because of the new picture column.
 
 **Every** box and reach, with the reason for each decision, is also written to
 `data/boxcounter.log`:
@@ -203,12 +221,13 @@ after editing.
 | … says `too small to be a box (N% …)` | Nothing to do if it stands under the pad: it is found when the pad is pulled out. If it clearly shows beside the pad: `min_box_frac` → a little below N% |
 | … says `too big to be a box` | Run the setup again (it sets `max_box_frac: 0.98`) |
 | … says nothing at all (`waiting for a box`) | Run `tools/station_setup.py` again: the camera or the spot has moved |
-| Boxes queued next to the spot get counted | Narrow `zone` by hand to the spot ([x, y, w, h] as parts of the picture) |
+| A box standing beside the one being packed gets counted | It should not: only a box in the pad's path is one. If it reaches into the pad's path, narrow `zone` by hand to the spot ([x, y, w, h] as parts of the picture) |
 | A **small box under the pad** is not counted | Look at `data/boxcounter.log` after packing one. No line `Outlet: a pad was taken` → the box stands on the stretch between machine and box: move it a hand's width away from the machine. That line but no `Box under the pad, seen as the pad was pulled out` → record a clip (section 6) and send the sheet |
 | Small boxes are counted twice, or two as one | Record a clip (section 6); meanwhile `boxes_under_pad: false` switches this off (small boxes are then not counted at all) |
-| A quick stop (not a real box) gets counted | `min_pack_seconds: 3.0` → higher |
+| A quick stop (not a real box) gets counted | `min_pack_seconds: 3.0` → higher (a box found under the pad counts from 1 second, whatever this says) |
+| A box packed in under 3 seconds is not counted (log: `Not counted: something stood at the spot only 2.8 s`) | `min_pack_seconds` → lower (`2.0`) |
 | Box recognised late while you are already working on it | `confirm_busy_seconds: 1.2` → `0.8` |
-| **Pads at the machine** not counted: the `PAD OUTLET` rectangle on the dashboard is not on the paper between machine and box | Run the setup again |
+| **Pads at the machine** not counted: the `PAD` / `NO PAD` rectangle on the dashboard (`PAD OUTLET` in `data/setup_result.jpg`) is not on the paper between machine and box | Run the setup again |
 | … the rectangle never turns red (`NO PAD`) when a pad is pulled out | The next pad follows at once. Then each pad must lie still for a moment before it is pulled: `outlet_quiet_seconds: 0.4` → `0.25` |
 | Pads at the machine counted too high | Record a clip (section 6); meanwhile `pad_method: reach` |
 | **Pads per reach** too low: two quick pads become one | `quiet_seconds: 0.5` → `0.4` |
@@ -295,9 +314,21 @@ for the moment that shows it best after its last pad:
 4. otherwise (the box was pushed on the instant its last pad was in) the
    least busy of its last moments.
 
+A picture is never taken once the box itself has begun to move, and one
+from before hands were at work in the box again is put aside — it is used
+only if no better one followed (the hands had come to take the box away).
+If no moment at all was caught after the last pad — rare — the picture is
+the newest one from before: the log then says `from before the last pad
+went in`, and the picture shows one pad fewer than its name says.
+
 `data/boxcounter.log` says for every box which it was (`Picture of the box:
-…`). If you would rather never have a hand in the picture, at the price of
-the next pad lying over the box: `photos: prefer: calm`.
+…`). If you would rather not have a hand in the picture, at the price of
+the next pad lying over the box: `photos: prefer: calm` (a hand resting
+perfectly still in the box can still get into it).
+
+A picture is about 100 kB, so a thousand boxes take about 100 MB. Pictures
+are on unless `photos: enabled: false` — also with an older `config.yaml`
+that has no `photos:` section yet.
 
 Settings (`photos:` in `config/config.yaml`): `enabled`, `prefer`, `dir`
 (another folder, for example a USB stick), `jpeg_quality`, `keep_days`
@@ -311,25 +342,34 @@ of the station in front of every picture's name.
 There is nothing to set per box size. What decides how a box is found is
 whether it shows **beside the pad**:
 
-- **It does** (wider than the pad, up to bigger than the picture): it is
-  found within a second of standing still, as before.
-- **It does not** (narrower than the pad, so the pad lies over all of it):
-  as long as a pad lies there the camera cannot see it. It is found the
-  first time **the pad is pulled out** — cardboard standing still at the
-  spot while the hands and the pad are moving — and from then on taken to
-  stand under the pad. It has left when something box-like is seen
-  **sliding beside the pad** (this box going, or the next one coming), or
-  when its spot shows rollers the next time the pad is away. Its pack time
-  starts when it was seen sliding in.
+- **It does** (clearly wider than the pad, up to bigger than the picture):
+  it is found within a second of standing still, as before.
+- **It does not** (narrower than the pad, or only a little wider, so the pad
+  lies over nearly all of it): as long as a pad lies there the camera cannot
+  see it. It is found the first time **the pad is pulled out** — cardboard
+  standing still at the spot, uncovered by the pad going — and from then on
+  taken to stand under the pad. It has left when **a box is seen sliding out
+  from under the pad to the side of the picture, or the next one sliding in
+  under it from there**, or when its spot shows bare rollers the next time
+  the pad is away. Its pack time starts when it was seen sliding in.
+  What does *not* end it: a pad being folded or bunched up beside the box,
+  an arm, a box waiting beside the pad or taken away from there — none of
+  them comes out from under the pad *and* goes to the side of the picture.
 
 What a small box needs:
 
 - **A pad pulled out of the machine while it stands there.** A box that
   gets no pad is never uncovered, and not counted.
 - **The stretch between machine and box kept free** (see section 2).
-- **To come and go along the rollers**, beside the pad, where the camera
-  sees it move. A small box lifted straight up and away under the pad is
-  noticed only when the next pad is pulled; its time is then a little short.
+- **To come and go along the rollers**, sideways from under the pad to the
+  side of the picture, where the camera sees it move. A small box lifted
+  straight off, staying in the pad's path, is noticed only when the next pad
+  is pulled and the spot is seen empty (its time then ends shortly after it
+  was last seen) — and if the next box has been set down the same way by
+  then, the two count as one.
+- **Nothing cardboard- or paper-coloured left lying at the spot.** A pad
+  pulled out and laid down there, in the pad's path, looks like a small box
+  to the camera.
 - The rollers showing for a moment between one pad and the next (as for
   counting pads at all, see section 9).
 
@@ -342,6 +382,18 @@ What a small box needs:
   are taken as one box.
 - **One box at a time**: the spot packs one box; anything else that stops
   next to it waits until that box has left.
+- **A box is one the pad comes out into.** A box standing beside the pad's
+  path — waiting its turn, or put aside after packing — is left alone. One
+  that reaches into the pad's path counts as a box at the station: keep
+  waiting boxes clear of the pad, or narrow `zone` by hand (section 5).
+- **Small boxes (under the pad)**: see section 8 for what they need. In
+  short — a pad pulled while they stand there, sliding in and out sideways,
+  and nothing paper-coloured left lying at the spot. Two small boxes swapped
+  by hand under the pad, without a pad pulled between, count as one. A box
+  waiting beside the pad and then moved under it is found at its first pad:
+  its pack time starts there.
+- **Slow boxes**: a box that takes more than a few seconds to slide in or
+  out is still one box, but its pack time is less exact.
 - **A box already standing on the spot when the counter starts** becomes part
   of the "empty" picture: it is not counted (the spot is repaired when it is
   taken away; the next boxes count normally).

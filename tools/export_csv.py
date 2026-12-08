@@ -2,7 +2,9 @@
 
 The counter already writes a CSV per day (data/events_YYYY-MM-DD.csv). This
 tool pulls from the database instead, so you can get any date range as one
-file, e.g. a whole week or a single shift, with a per-box summary.
+file, e.g. a whole week or a single shift, with a per-box summary. Each row
+also names the picture of the box (the "photo" column: where it is inside
+the picture folder, data/photos), if one was saved.
 
     python3 tools/export_csv.py                       # everything -> stdout
     python3 tools/export_csv.py -o report.csv         # everything -> file
@@ -24,7 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from boxcounter.config import load_config             # noqa: E402
 
-HEADER = ["box", "timestamp", "date", "time", "pads", "pack_seconds"]
+HEADER = ["box", "timestamp", "date", "time", "pads", "pack_seconds", "photo"]
 
 
 def _day_bounds(text: str) -> float:
@@ -69,9 +71,13 @@ def main() -> int:
     clause = (" WHERE " + " AND ".join(where)) if where else ""
 
     conn = sqlite3.connect(db_path)
+    # A database the counter has not opened since it started taking pictures
+    # of the boxes has no "photo" column yet; its rows simply have no picture.
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(events)")}
+    photo = "photo" if "photo" in columns else "NULL"
     rows = conn.execute(
-        f"SELECT ts, iso, pieces, pack_seconds FROM events{clause} ORDER BY id",
-        params).fetchall()
+        f"SELECT ts, iso, pieces, pack_seconds, {photo} FROM events{clause}"
+        " ORDER BY id", params).fetchall()
 
     if args.summary:
         n = len(rows)
@@ -94,11 +100,12 @@ def main() -> int:
     try:
         writer = csv.writer(out)
         writer.writerow(HEADER)
-        for i, (ts, iso, pieces, pack_s) in enumerate(rows, start=1):
+        for i, (ts, iso, pieces, pack_s, picture) in enumerate(rows, start=1):
             date, _, clock = iso.partition("T")
             writer.writerow([i, iso, date, clock,
                              "" if pieces is None else pieces,
-                             "" if pack_s is None else round(pack_s, 2)])
+                             "" if pack_s is None else round(pack_s, 2),
+                             picture or ""])
     finally:
         if args.out:
             out.close()

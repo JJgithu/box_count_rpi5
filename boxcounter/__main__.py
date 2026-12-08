@@ -269,6 +269,17 @@ def main(argv=None) -> int:
                 print(f"  pads     : counted per reach into the box (a reach must "
                       f"change {st.pad_min_change:.0%} of it)")
             print(f"  outlet   : {st.outlet_zone if st.outlet_zone else 'not measured (setup step 3)'}")
+            if st.count_pads and st.pad_method in ("auto", "outlet") and st.outlet_zone:
+                print("  sizes    : one setup for every box size; a box narrower than "
+                      "the pad is "
+                      + ("found under it" if st.boxes_under_pad
+                         else "not counted (boxes_under_pad is off)"))
+            if cfg.photos.enabled:
+                from .photos import photo_dir
+                print(f"  photos   : on -> {photo_dir(cfg.photos, cfg.output.data_dir)} "
+                      f"(one picture of every packed box, prefer: {cfg.photos.prefer})")
+            else:
+                print("  photos   : off")
         else:
             print(f"  counting : conveyor — axis={cfg.counting.axis} "
                   f"line={cfg.counting.line_position} dir={cfg.counting.direction}")
@@ -306,6 +317,8 @@ def main(argv=None) -> int:
     if summary.get("recording"):
         print(f"Video saved: {summary['recording']}")
         print(f"Replay it:   python3 -m boxcounter --source {summary['recording']} --no-web")
+    if summary.get("photos"):
+        print(f"Pictures of the boxes: {summary['photo_dir']}")
     if log_file:
         print(f"Log (why each box/pad counted): {log_file}")
     return 0

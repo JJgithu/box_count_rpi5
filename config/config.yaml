@@ -118,15 +118,24 @@ counting:
 
 station:
   # --- counting.mode: station -------------------------------------------
-  # Measured for your box by:  python3 tools/station_setup.py
-  # (it fills in zone / min_box_frac / max_box_frac / box_color).
-  zone: [0.15, 0.10, 0.70, 0.80]  # where boxes are looked for: the packing
-                              # spot plus a margin, [x, y, w, h] fractions of
-                              # the picture. Whatever is outside (the packer
-                              # standing at the conveyor, boxes queued beside
-                              # the spot) is ignored
-  min_box_frac: 0.06          # smallest box, fraction of the picture. Hands
-  max_box_frac: 0.95          # and arms are smaller than this
+  name: ""                    # name or number of this packing station, in
+                              # quotes: "3" or "Line 3". It is put in front
+                              # of the file name of every picture of a box
+                              # (see "photos:" below). "" = no name
+  # Measured for your station by:  python3 tools/station_setup.py
+  # (it fills in zone / min_box_frac / max_box_frac / box_color /
+  # outlet_zone). Done once, with a BIG box: boxes of every size are
+  # counted with it, there is nothing to set per box size.
+  zone: [0.15, 0.10, 0.70, 0.80]  # where boxes are looked for, [x, y, w, h]
+                              # fractions of the picture. The setup makes it
+                              # everything on the box side of the machine
+                              # (so boxes of every size fit); what is outside
+                              # is ignored. Narrow it by hand if something
+                              # else in view gets counted
+  min_box_frac: 0.06          # smallest and largest box that is found the
+  max_box_frac: 0.95          # usual way (standing still beside the pad),
+                              # as fractions of the picture. Hands and arms
+                              # are smaller than the smallest
   box_color: brown            # brown = only cardboard-coloured things can be
                               # a box (keeps dark clothes and sleeves out);
                               # any = no colour check
@@ -135,6 +144,16 @@ station:
                               # where the pad lies on rollers and rail. Pads
                               # are counted there, and no box ever stands
                               # there. [] = not found / not measured
+  outlet_toward: []           # where the box stands, seen from that stretch
+                              # ([x, y] of the middle of the setup's box):
+                              # the pad runs towards it. Measured by the
+                              # setup; [] = worked out from the zone
+  boxes_under_pad: true       # a box narrower than the pad stands UNDER it
+                              # and hardly shows. It is found each time the
+                              # pad is pulled out of the machine (that is
+                              # when it shows) and followed from there.
+                              # Only where pads are counted at the machine.
+                              # false = only boxes that show beside the pad
   count_pads: true
   pad_method: auto            # auto   = at the machine where outlet_zone is
                               #          measured, otherwise per reach
@@ -169,6 +188,36 @@ station:
   #   "Outlet: a pad was taken (no paper between machine and box)"
   #   "Box 4 reach 2: 23% of the box changed (pad needs 6%) -> +1 pad"
   #   "Something at the spot is not taken as a box: too small to be a box ..."
+
+photos:
+  # --- one picture of every packed box (counting.mode: station) ---------
+  # The moment a box is counted, one picture of it as it stood packed is
+  # saved. The file name says which box, how many pads, how many seconds:
+  #     data/photos/2026-12-08/2026-12-08_143107_box42_3pads_17s.jpg
+  #     = box 42, counted on 2026-12-08 at 14:31:07, 3 pads, packed in 17 s
+  # With station.name set (say "Line 3") the name starts with it:
+  #     Line-3_2026-12-08_143107_box42_3pads_17s.jpg
+  # Look at them in a browser:  http://<pi-address>:8080/photos
+  enabled: true               # false = no pictures
+  prefer: open                # which moment is kept as the picture:
+                              # open = the last moment after its last pad
+                              #        that the box lay open to the camera
+                              #        (a hand may still be leaving it)
+                              # calm = only moments with nothing moving at
+                              #        the box: never a hand in it, but the
+                              #        next pad from the machine may lie
+                              #        across the box
+  dir: ""                     # folder for the pictures; "" = the folder
+                              # "photos" inside data_dir (data/photos).
+                              # A folder per day is made inside it
+  jpeg_quality: 90            # 1-100: higher = sharper picture, bigger file.
+                              # At 90 a picture is about 100 kB, so 1000
+                              # boxes a day take about 100 MB a day
+  keep_days: 0                # delete pictures older than this many days;
+                              # 0 = keep them all
+  min_free_mb: 500            # never fill the disk: with fewer megabytes
+                              # free than this, the oldest pictures are
+                              # deleted to make room; 0 = no check
 
 packing:
   # --- counting.mode: conveyor only ---------------------------------------

@@ -2,7 +2,8 @@
 
 Two counting modes (counting.mode):
   station  - boxes stop at a packing spot, get filled, and leave; counted when
-             they leave (boxcounter/station.py). Pads and pack time included.
+             they leave (boxcounter/station.py). Pads and pack time included,
+             and one picture of every packed box (boxcounter/photos.py).
   conveyor - boxes pass a counting line (detector -> tracker -> line counter,
              with the optional packing monitor attached).
 """
@@ -27,6 +28,7 @@ from .counter import LineCounter
 from .detector import BoxDetector
 from .gpio_out import GpioPulse
 from .packing import PackingMonitor
+from .photos import PhotoStore
 from .station import StationMonitor
 from .status import StatusDisplay, supported as status_supported
 from .storage import CountStore
@@ -101,13 +103,33 @@ class Pipeline:
         # Averages since the last reset, resumed from the database.
         self._summary = self.store.summary()
 
+        # Station mode: one picture of every packed box, named after the box.
+        self.photos: Optional[PhotoStore] = None
+        self.photos_saved = 0                     # pictures saved this run
+        self._last_photo: Optional[str] = None    # newest one, for the dashboard
+        if self.mode == "station" and cfg.photos.enabled:
+            try:
+                photos = PhotoStore(cfg.photos, cfg.output.data_dir,
+                                    station=cfg.station.name)
+                newest = photos.recent(1)
+            except Exception:
+                # A picture folder that cannot be set up is no reason not to count.
+                log.exception("No pictures of the boxes in this run: the "
+                              "picture folder could not be set up")
+            else:
+                self.photos = photos
+                self._last_photo = newest[0]["path"] if newest else None
+                log.info("One picture of every packed box is saved in %s",
+                         photos.dir)
+
         self.state = SharedState()
         self.web: Optional[WebUI] = None
         if enable_web if enable_web is not None else cfg.web.enabled:
             self.web = WebUI(cfg.web, self.state,
                              reset_cb=self.request_reset,
                              recent_cb=self.store.recent,
-                             data_dir=cfg.output.data_dir)
+                             data_dir=cfg.output.data_dir,
+                             photos=self.photos)
 
         self.status: Optional[StatusDisplay] = None
         if self.use_status:
@@ -202,6 +224,10 @@ class Pipeline:
             # so they survive restarts).
             "avg_pieces": round(avg_pieces, 1) if avg_pieces is not None else None,
             "avg_pack_seconds": round(avg_pack, 1) if avg_pack is not None else None,
+            # Pictures of the packed boxes: whether they are taken, and the
+            # newest one (its path inside the picture folder).
+            "photos": self.photos is not None,
+            "last_photo": self._last_photo,
         }
         s["mode"] = self.mode
         if self.packing is not None or self.station is not None:
@@ -232,19 +258,38 @@ class Pipeline:
         if self.station is not None or self.packing is not None:
             self._pack_history.append((ev.pieces, ev.pack_seconds))
         ev.box_number = self.total
+        picture = ""                    # what the log says about its picture
+        if self.photos is not None:
+            note = f" ({ev.photo_note})" if ev.photo_note else ""
+            if ev.photo is None:
+                picture = f" — no picture{note}"
+            else:
+                ev.photo_file = self.photos.save(ev)
+                if ev.photo_file:
+                    self.photos_saved += 1
+                    self._last_photo = ev.photo_file
+                    picture = f" — picture {ev.photo_file}{note}"
+                else:
+                    picture = " — picture not saved"    # the reason is in the log
+        # The frame is big and the event lives on in lists: let go of it.
+        ev.photo = None
         self.store.record(ev)
         self.gpio.pulse()
         self._summary = self.store.summary()
         if self.status is not None:
             self.status.add_box(self.total, ev.pieces, ev.pack_seconds, ev.ts)
+            if picture:
+                # The panel has no line for it; the log file keeps it.
+                log.info("Box #%d%s", self.total, picture)
         elif ev.pieces is not None:
-            log.info("BOX #%d — %d pads, packed in %.1f s",
-                     self.total, ev.pieces, ev.pack_seconds or 0.0)
+            log.info("BOX #%d — %d %s, packed in %.1f s%s", self.total, ev.pieces,
+                     "pad" if ev.pieces == 1 else "pads", ev.pack_seconds or 0.0, picture)
         elif ev.pack_seconds is not None:
-            log.info("BOX #%d — packed in %.1f s", self.total, ev.pack_seconds)
+            log.info("BOX #%d — packed in %.1f s%s", self.total,
+                     ev.pack_seconds, picture)
         else:
-            log.info("BOX #%d (track %d, %dx%d px)",
-                     self.total, ev.track_id, ev.bbox[2], ev.bbox[3])
+            log.info("BOX #%d (track %d, %dx%d px)%s",
+                     self.total, ev.track_id, ev.bbox[2], ev.bbox[3], picture)
 
     def _record_frame(self, frame) -> None:
         """--record: keep the raw camera picture for replaying later."""
@@ -270,7 +315,9 @@ class Pipeline:
         if self.station is None:
             self.station = StationMonitor(self.cfg.station, self.cfg.processing.roi,
                                           frame.shape[:2],
-                                          debug=self.web is not None or self.display)
+                                          debug=self.web is not None or self.display,
+                                          photos=(self.cfg.photos.prefer
+                                                  if self.photos is not None else False))
             log.info("Station mode: packing zone %s, analysis %dx%d",
                      self.cfg.station.zone, self.station.ww, self.station.wh)
         try:
@@ -481,6 +528,9 @@ class Pipeline:
 
         summary = {"frames": frame_idx, "total": self.total,
                    "session": self.session_count, "fps": round(self._fps, 1),
-                   "recording": self.record_path if self._writer is not None else None}
+                   "recording": self.record_path if self._writer is not None else None,
+                   # pictures of boxes saved in this run, and their folder
+                   "photos": self.photos_saved,
+                   "photo_dir": str(self.photos.dir) if self.photos is not None else None}
         log.info("Pipeline stopped: %s", summary)
         return summary
