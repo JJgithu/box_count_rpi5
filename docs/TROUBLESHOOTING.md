@@ -28,10 +28,14 @@ decided what it decided. The full guide is [STATION.md](STATION.md).
 
 **Pads too low or too high**
 - `python3 -m boxcounter --check` says how pads are counted: `at the
-  machine` (setup step 3 done) or `per reach into the box`. See the tuning
-  table in STATION.md §5 for each. The log has a line for every pad:
-  `Outlet: a pad was taken (…)`, or `Box 4 reach 2: 23% of the box changed
-  (pad needs 6%) -> +1 pad`.
+  machine` or `per reach into the box`. Per reach is not exact where the pad
+  lies into the box (several pads count as one): run the setup again and
+  make sure it says `pads will be counted at the machine`.
+- Counted at the machine: on the dashboard picture the `PAD OUTLET`
+  rectangle must lie on the paper between machine and box; it reads `PAD`
+  (yellow) with paper on it and `NO PAD` (red) while it is bare. The log has
+  a line for every pad, `Outlet: a pad was taken (…)`, and says how long the
+  stretch was bare before the next pad came. See STATION.md §5.
 
 **Picture shows moving dark bands (lights)**
 - Set `camera.flicker_hz` to your mains frequency (60 in the US, 50 in most

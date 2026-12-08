@@ -6,24 +6,30 @@ a paper-pad machine (Storopack PAPERplus), the camera on an arm above the
 machine looking down at the spot where the box is filled.
 
 ```
-        paper machine — the pad hangs from the outlet
-   ┌──────────────────────────────────────────────┐
-   │                 [ outlet ]                   │
-   └──────────────────────╥───────────────────────┘
-   ║║║║║║║║║║║║║║║║┌──────╨─────┐║║║║║║║║║║║║║║║║    rollers
-   ║║║║║ box ──▶ ║║│ the box is ││║║║ ──▶ box ║║║║    (either way)
-   ║║║║║║║║║║║║║║║║│   packed   │║║║║║║║║║║║║║║║║
-   ║║║║║║║║║║║║║║║║└────────────┘║║║║║║║║║║║║║║║║
-                         ▲
                       packer
+                         ▼
+   ║║║║║║║║║║║║║║║║┌────────────┐║║║║║║║║║║║║║║║║
+   ║║║║║ box ──▶ ║║│ the box is ││║║║ ──▶ box ║║║║    rollers
+   ║║║║║║║║║║║║║║║║│   packed   │║║║║║║║║║║║║║║║║    (either way)
+   ║║║║║║║║║║║║║║║║└─────╥╥─────┘║║║║║║║║║║║║║║║║
+   ║║║║║║║║║║║║║║║║║║║║║║║║║║║║║║║║║║║║║║║║║║║║║║    ◀ the stretch watched
+   ═══════════════════════╬╬═══════════════════════     for pads: paper on
+              ┌───────────╨╨───────────┐               rollers and rail
+              │     paper machine      │
+              └────────────────────────┘
 ```
+
+That is what the camera sees (it may be turned any way round): the pad
+comes out from under the machine's edge, runs across the rail and the
+rollers, over the wall of the box and far into the box. From the camera it
+covers the middle of the box.
 
 ## What it counts, and how
 
 | | How the camera decides |
 |---|---|
 | **A box** | Something in the **packing zone** that is not the empty rollers, **stands still**, is **box-sized** and looks like **cardboard**. Counted when it **leaves** the spot, either way along the rollers or lifted off. |
-| **Pads in that box** | **At the machine** (after setup step 3): the paper just below the outlet is watched. The pad hanging there gone, or a *different* pad hanging there, means one pad was pulled off. Without step 3: per **reach** into the box (see section 7). |
+| **Pads in that box** | **At the machine**: the stretch of paper between the machine and the box is watched. There the pad lies on rollers and rail, so paper can be told from no paper by its colour. The paper gone from that stretch — or a clearly *different* pad lying there — means one pad was pulled out. If the camera cannot see such a stretch: per **reach** into the box (see section 7). |
 | **Pack time** | From the moment the box was set down on the spot to the moment it left. |
 
 What is deliberately ignored:
@@ -31,11 +37,13 @@ What is deliberately ignored:
   against the box, people walking by, boxes waiting beside the spot.
 - **Hands and arms**: they do not stand still, they are smaller than a box,
   and an arm lying across a box is cut off its outline, not added to it.
-- **The pad hanging from the machine** (after step 3): it hangs over part of
-  the box and is replaced all the time; it is never part of a box.
-- For pads counted at the machine: the same pad hanging a little differently
-  (dragged along by a box, pushed aside by a hand), paper being re-arranged
-  in the box, and the machine pushing out the next pad into an empty outlet.
+- **The pad lying from the machine into the box**: paper on cardboard
+  hardly differs from paper on rollers, so the box shows as two halves left
+  and right of it. They are one box.
+- For pads counted at the machine: the same pad lying a little differently
+  (its end dragged along by a box, lifted into the next box, pushed aside by
+  a hand), paper being re-arranged in the box, and the machine pushing out
+  the next pad.
 
 ---
 
@@ -70,22 +78,25 @@ python3 tools/station_setup.py
 ```
 
 1. It asks you to **clear the spot**: no box on the rollers in front of the
-   machine, hands away. Leave a pad hanging from the machine if one normally
-   hangs there. Press Enter.
+   machine, hands away. Leave the pad lying there as it normally comes out
+   of the machine. Press Enter.
 2. It asks you to put an **empty box exactly where it stands while it is
-   packed**, flaps open as usual, then step back. The pad hanging from the
-   machine may hang over the box — that is fine, as long as it is the **same
-   pad, hanging the same way**, as in picture 1. Press Enter.
-3. It asks you to **pull the hanging pad off and put it aside** (not in the
-   box), and let the machine push out the next one. When the new pad hangs
-   still and your hands are away, press Enter. From the difference it learns
-   where pads hang out of the machine. That paper is then never mistaken
-   for part of the box — and **pads are counted there**. The setup tries
-   the counting on the two pads right away and tells you:
-   `pads will be counted at the machine`, or why not (then pads are counted
-   per reach into the box instead). Typing `s` skips this step: pads are
-   then counted per reach, which is less exact at a station where the pad
-   hangs into the box.
+   packed**, the **same pad** lying into it the way it does when you pack,
+   then step back. Press Enter.
+3. It asks you to **pull that pad out and put it aside** (not in the box,
+   not on the rollers), and let the machine push out the next one. When the
+   new pad lies still and your hands are away, press Enter.
+
+From these it finds the box, and the **stretch of paper between the machine
+and the box**: that is where pads are counted. It then says one of:
+
+- `pads will be counted at the machine: every pad pulled out counts once`
+  — good.
+- `I cannot see paper between the machine and the box` — the camera does
+  not see the pad where it comes out, or the box hides it. Pads are then
+  counted per reach into the box, which is not exact at a station where
+  the pad lies into the box. Turn the camera so that it sees the machine's
+  edge, some rollers, and the box.
 
 It then draws what it found in the terminal (the box as `@#`, the packing
 zone as `:.:`) and tells you:
@@ -98,8 +109,8 @@ zone as `:.:`) and tells you:
 Answer **Y** to save. A backup of the previous config is kept next to it
 (`config/config.backup-<date>.yaml`). The pictures are saved in `data/`
 (`setup_empty.jpg`, `setup_box.jpg`, `setup_outlet.jpg`, and
-`setup_result.jpg` with the box, the packing zone and the pad outlet drawn
-on it).
+`setup_result.jpg` with the box, the packing zone and the watched stretch
+— `PAD OUTLET` — drawn on it).
 
 Run the setup again whenever the camera is moved or you switch to a very
 different box size. If you pack several box sizes, set up with the
@@ -130,6 +141,11 @@ are two lines that tell you what the camera is doing **right now**:
 
 `last:` says what was decided last, for example `a pad was taken from the
 machine`, or (per reach) `reach: 3% of the box changed -> no pad`.
+
+On the dashboard picture the watched stretch is drawn as a rectangle:
+yellow `PAD` while paper lies on it, red `NO PAD` while it is bare. Pull a
+pad out and watch it: it should turn red for a moment and yellow again when
+the next pad has come — and the box's pad count goes up by one.
 
 The CSV (one row per box: box number, time, pads, pack seconds) is in
 `data/events_<date>.csv`, exactly as before.
@@ -167,8 +183,9 @@ after editing.
 | Boxes queued next to the spot get counted | Run the setup again (it narrows the `zone`) |
 | A quick stop (not a real box) gets counted | `min_pack_seconds: 3.0` → higher |
 | Box recognised late while you are already working on it | `confirm_busy_seconds: 1.2` → `0.8` |
-| **Pads at the machine** counted too low: you pull each pad the instant it is out | `outlet_quiet_seconds: 0.4` → `0.25` |
-| Pads at the machine counted too high or not at all | Run the setup again (step 3 measures where the paper hangs); or `pad_method: reach` |
+| **Pads at the machine** not counted: the `PAD OUTLET` rectangle on the dashboard is not on the paper between machine and box | Run the setup again |
+| … the rectangle never turns red (`NO PAD`) when a pad is pulled out | The next pad follows at once. Then each pad must lie still for a moment before it is pulled: `outlet_quiet_seconds: 0.4` → `0.25` |
+| Pads at the machine counted too high | Record a clip (section 6); meanwhile `pad_method: reach` |
 | **Pads per reach** too low: two quick pads become one | `quiet_seconds: 0.5` → `0.4` |
 | Pads per reach too high: one pad counts twice | `quiet_seconds` → `0.7` |
 | Reaches that add no pad are counted (log shows small %, e.g. 7%) | `pad_min_change: 0.06` → `0.10` |
@@ -236,20 +253,21 @@ scp pi@countbox.local:box_count_rpi5/data/recordings/*.mp4 .
 - **A box already standing on the spot when the counter starts** becomes part
   of the "empty" picture: it is not counted (the spot is repaired when it is
   taken away; the next boxes count normally).
-- **Pads at the machine: each new pad has to hang still for a moment**
-  (about a third of a second) before it is pulled off, so it can be told
-  from the one before. Where the machine leaves the outlet bare for a
-  moment between pads, even that is not needed.
+- **Pads at the machine need the stretch between machine and box in
+  view**: the camera must see the pad where it comes out, lying on rollers
+  or rail before it reaches the box.
+- **Pads at the machine: the rollers must show for a moment** (a fifth of
+  a second) between one pad and the next. If the next pad follows without
+  any gap, each pad has to lie still for a moment (about a third of a
+  second) before it is pulled, so it can be told from the one before.
 - **Pads at the machine: kraft-brown paper.** The counter tells paper from
-  the machine and the rollers by its colour and its creases. With white
-  paper, use `pad_method: reach`.
-- **A pad pulled off but not put in the box** (thrown away, put aside)
+  rollers, rail and machine by its colour. With white paper, use
+  `pad_method: reach`.
+- **A pad pulled out but not put in the box** (thrown away, put aside)
   still counts for the box standing there.
-- **Pads per reach** (`pad_method: reach`, or setup step 3 skipped) is less
-  exact where the pad hangs into the box: the paper sliding out of the
-  machine changes the look of the box by itself, re-arranging paper counts
-  as a pad, two pads in one reach count as one, and a reach only ends when
-  no hand has moved over the box for `quiet_seconds`.
+- **Pads per reach** (`pad_method: reach`, or no stretch in view) is not
+  exact where the pad lies into the box: hands and paper over the box never
+  go quiet between pads, so several pads count as one.
 
 ## 8. Would a different camera help?
 

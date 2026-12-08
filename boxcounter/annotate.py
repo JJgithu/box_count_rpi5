@@ -101,9 +101,16 @@ def draw_station_overlay(frame: np.ndarray, ov: dict, total: int, fps: float,
         cv2.rectangle(out, (rx, ry), (rx + rw - 1, ry + rh - 1), _BLUE, 1)
     if ov.get("outlet"):
         ox, oy, ow, oh = ov["outlet"]
-        cv2.rectangle(out, (ox, oy), (ox + ow - 1, oy + oh - 1), (60, 200, 240), 1)
-        cv2.putText(out, "PAD OUTLET", (ox + 3, oy + oh - 5),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.4, (60, 200, 240), 1, cv2.LINE_AA)
+        # The stretch watched for pads: yellow while paper lies on it, red
+        # while it is bare (the pad was pulled out, the next has not come).
+        paper = ov.get("outlet_paper")
+        col = (60, 200, 240) if paper is not False else (60, 60, 235)
+        label = {True: "PAD", False: "NO PAD"}.get(paper, "PAD OUTLET")
+        cv2.rectangle(out, (ox, oy), (ox + ow - 1, oy + oh - 1), col, 2 if paper is False else 1)
+        cv2.putText(out, label, (ox + 3, oy + oh - 5),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 0, 0), 3, cv2.LINE_AA)
+        cv2.putText(out, label, (ox + 3, oy + oh - 5),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.45, col, 1, cv2.LINE_AA)
     zx, zy, zw, zh = ov["zone"]
     cv2.rectangle(out, (zx, zy), (zx + zw - 1, zy + zh - 1), _TEAL, 1)
     cv2.putText(out, "PACKING ZONE", (zx + 4, zy + 14),

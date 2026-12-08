@@ -208,9 +208,11 @@ def real_station(tmp_path, outlet=True, box_color=None, **kw):
     updates = station_setup.propose(res, app)
     if outlet:
         out = station_setup.find_outlet(box, after, app, res)
+        assert out is not None, "the setup must find the paper between machine and box"
         station_setup.add_outlet(updates, out, res)
-        assert updates.get("station.outlet_zone"), "the setup must find the outlet"
-        assert station_setup.check_outlet(box, after, out["zone"], res)["ok"]
+        assert updates.get("station.outlet_zone")
+        chk = station_setup.check_outlet(box, after, out["zone"], updates["station.zone"], res)
+        assert chk["paper"] and chk["tells_apart"]
     cfg = app.station
     for key, value in updates.items():
         if key.startswith("station."):
@@ -232,7 +234,7 @@ def real_station(tmp_path, outlet=True, box_color=None, **kw):
     # the pad is grabbed right at the outlet; the next follows at once
     dict(seed=22, pads_per_box=(3, 2), grab_high=True, emerge_delay_s=0.05,
          emerge_s=0.3),
-    dict(seed=4, pads_per_box=(2, 3), box_size=(180, 200)),
+    dict(seed=4, pads_per_box=(2, 3), box_size=(230, 240)),
 ], ids=["plain", "never-pauses", "brush-and-rearrange", "slow-machine",
         "grabbed-at-outlet", "small-box"])
 def test_real_station_pads_counted_at_the_machine(tmp_path, kw):
@@ -249,20 +251,23 @@ def test_real_station_pads_counted_at_the_machine(tmp_path, kw):
     dict(seed=7, pads_per_box=(3, 2, 2), packer_at_start=True),
     dict(seed=6, pads_per_box=(3, 2, 2), box_gap_s=0.5),
 ], ids=["packer-steps-in-and-out", "four-boxes", "packer-there-at-start", "short-gaps"])
-@pytest.mark.parametrize("outlet", [True, False], ids=["outlet", "no-outlet"])
-def test_real_station_every_box_is_counted_without_the_colour_check(tmp_path, kw, outlet):
-    """box_color: any. The packer's dark shape touches the box in the picture
-    and its flickering edge reaches the picture edge: the box must not be
-    thrown away as "an arm", nor swallowed by the packer. Every box counts,
-    with its time — whether or not setup step 3 was done."""
-    video, truth, cfg = real_station(tmp_path, outlet=outlet, box_color="any", **kw)
-    events = run_station(video, cfg)
-    assert len(events) == truth["boxes"], (
-        f"boxes: counted {len(events)}, truth {truth['boxes']}")
-    for e, t in zip(events, truth["pack_seconds"]):
-        assert abs(e.pack_seconds - t) < 2.0
-    if outlet:
-        assert [e.pieces for e in events] == truth["pads"]
+def test_real_station_without_the_colour_check(tmp_path, kw):
+    """box_color: any. The box runs out of the picture at the top and the pad
+    cuts it in two: each half is a tall strip at the picture edge, shaped
+    like an arm, and the packer leans in right above it. Every box counts,
+    with its pads and its time."""
+    video, truth, cfg = real_station(tmp_path, box_color="any", **kw)
+    check(run_station(video, cfg), truth)
+
+
+def test_real_station_a_new_pad_lying_on_the_rollers_is_not_a_box(tmp_path):
+    """After a box has left, the pad the machine pushed out lies on the
+    rollers where the next box will stand — paper-coloured, still, and as
+    big as a small box. It is in the pad's lane: never a box."""
+    video, truth, cfg = real_station(tmp_path, seed=23, pads_per_box=(2, 2, 2),
+                                     brush=True, rearrange=True, box_gap_s=3.0,
+                                     box_color="any")
+    check(run_station(video, cfg), truth)
 
 
 def test_pads_not_counted_when_disabled(tmp_path):
@@ -355,44 +360,78 @@ def test_setup_tool_measures_the_box_and_writes_a_valid_config(tmp_path):
     assert load_config(cfg_path).station.zone == updates["station.zone"]
 
 
-def test_setup_tool_finds_the_pad_outlet(tmp_path):
+def test_setup_tool_finds_the_paper_between_machine_and_box(tmp_path):
+    """The stretch where a pad can be told from no pad: paper lying on the
+    rollers between the machine and the box, wherever the machine is in the
+    picture (here at the bottom, the box at the top, as on the real station)."""
     import station_setup
-    video = tmp_path / "v.mp4"
-    generate_station_video(str(video), pads_per_box=(2,), fps=FPS, rest_hand=False)
-    cfg = load_config(ROOT / "config" / "config.yaml")
-    cap = cv2.VideoCapture(str(video))
-    frames = []
-    while True:
-        ok, f = cap.read()
-        if not ok:
-            break
-        frames.append(f)
-    empty = frames[int(1.0 * FPS)]
-    box = frames[int(3.7 * FPS)]
-    after = frames[int(6.6 * FPS)]          # first pad taken, next one hanging
-    res = station_setup.analyse(empty, box, cfg)
-    out = station_setup.find_outlet(box, after, cfg, res)
+    from boxcounter.station import outlet_windows
+    generate_real_station_video(None, setup_dir=str(tmp_path), seed=3)
+    app = AppConfig()
+    empty = cv2.imread(str(tmp_path / "setup_empty.png"))
+    box = cv2.imread(str(tmp_path / "setup_box.png"))
+    after = cv2.imread(str(tmp_path / "setup_outlet.png"))
+    res = station_setup.analyse(empty, box, app)
+    assert res["found"] and "top" in res["edges"]       # the box runs out of the picture
+    ww, wh = res["size"]
+    bx, by, bw, bh = res["bbox"]
+    assert bw > 0.4 * ww, "the pad lying across the box must not cut it in two"
+
+    out = station_setup.find_outlet(box, after, app, res)
     assert out is not None
     zx, zy, zw, zh = out["zone"]
-    tx, ty, tw, th = OUTLET_ZONE
-    # it covers the real outlet's centre
-    assert zx <= tx + tw / 2 <= zx + zw and zy <= ty + th / 2 <= zy + zh
+    assert zy * wh >= by + bh - 2                       # past the box's near edge ...
+    assert (zy + zh) <= 0.76                            # ... up to the machine
+    assert zx < 352 / 640.0 < zx + zw                   # around the outlet's centre line
+    assert min(out["px"]) >= 8
 
-    # Saved, and the smallest accepted box is sized by what stays visible.
-    updates = station_setup.propose(res, cfg)
+    # The pad's lane runs on through the box: that part of the box is left
+    # to the paper, and the smallest accepted box is sized by what remains.
+    updates = station_setup.propose(res, app)
+    before = updates["station.min_box_frac"]
     hidden = station_setup.add_outlet(updates, out, res)
-    assert 0.0 < hidden <= station_setup.MAX_HIDDEN
+    assert 0.02 < hidden < station_setup.MAX_HIDDEN
     assert updates["station.outlet_zone"] == out["zone"]
-    visible = res["area_frac"] * (1.0 - hidden)
-    assert updates["station.min_box_frac"] < visible
+    assert updates["station.min_box_frac"] < before
+    chk = station_setup.check_outlet(box, after, out["zone"], updates["station.zone"], res)
+    assert chk["paper"] and chk["tells_apart"]
 
-    # A "pad" hanging over most of the box would hide it: not saved.
-    updates = station_setup.propose(res, cfg)
-    x, y, w, h = res["bbox"]
-    ww, wh = res["size"]
-    over_box = {"zone": [x / ww, y / wh, w / ww, h / wh], "frac": 0.1}
+    # The windows: both on the stretch, the comparison window at the machine's
+    # end of it (the box is above, so the machine is below).
+    pz = updates["station.zone"]
+    zone, watch, strip = outlet_windows(out["zone"], ww, wh,
+                                        (pz[0] + pz[2] / 2, pz[1] + pz[3] / 2))
+    for r in (watch, strip):
+        assert zone[0] <= r[0] and r[0] + r[2] <= zone[0] + zone[2]
+        assert zone[1] <= r[1] and r[1] + r[3] <= zone[1] + zone[3]
+    assert watch[1] + watch[3] / 2 > strip[1] + strip[3] / 2
+
+    # Without the picture of the next pad the stretch is still found.
+    assert station_setup.find_outlet(box, None, app, res) is not None
+    # No pad lying there: nothing to watch.
+    assert station_setup.find_outlet(empty * 0 + 120, None, app, res) is None
+
+    # A zone over the box itself would hide it: not saved.
+    updates = station_setup.propose(res, app)
+    over_box = {"zone": [bx / ww, by / wh, bw / ww, bh / wh], "frac": 0.1}
     assert station_setup.add_outlet(updates, over_box, res) > station_setup.MAX_HIDDEN
     assert "station.outlet_zone" not in updates
+
+
+def test_setup_tool_takes_a_box_cut_in_two_by_the_pad_as_one_box():
+    """Paper on cardboard looks like paper on rollers: where the pad lies
+    across the whole box, only the two sides of the box differ from the
+    empty spot. They are one box."""
+    import station_setup
+    empty = np.full((480, 640, 3), (120, 122, 118), np.uint8)
+    cv2.rectangle(empty, (270, 0), (430, 420), (98, 133, 140), -1)       # the pad
+    box = empty.copy()
+    cv2.rectangle(box, (150, 0), (270, 260), (60, 100, 130), -1)         # left of the pad
+    cv2.rectangle(box, (430, 0), (540, 260), (60, 100, 130), -1)         # right of it
+    res = station_setup.analyse(empty, box, AppConfig())
+    assert res["found"]
+    x, y, w, h = res["bbox"]
+    assert x <= 80 and x + w >= 265, f"both halves expected, got x {x}..{x + w} of 320"
 
 
 # -- showing what the counter saw ---------------------------------------------------

@@ -95,8 +95,11 @@ _HALF_GONE = 0.5           # less of the box's spot covered than this for
 _HALF_GONE_S = 1.0         # this long = gone too (something else stayed
                            # behind where it stood: the packer, the next pad)
 _WATCH_SAME = 0.5          # outlet window: match above this = the same pad
-_PAPER_GONE_S = 0.2        # no paper at the outlet this long = the pad was taken
-_PAPER_BACK_S = 0.3        # paper at the outlet this long = a pad hangs there
+_WATCH_OTHER = 0.3         # ... below this = clearly a different pad
+_PAPER_ON = 0.35           # this much of the stretch paper-coloured = paper there
+_PAPER_OFF = 0.2           # ... less than this = bare
+_PAPER_GONE_S = 0.2        # no paper on the stretch this long = the pad was taken
+_PAPER_BACK_S = 0.2        # paper on the stretch this long = a pad lies there
 
 
 def rect_iou(a: Rect, b: Rect) -> float:
@@ -180,51 +183,91 @@ def same_pad(a: np.ndarray, b: np.ndarray) -> float:
     return float(cv2.matchTemplate(cb, ca[my:h - my, mx:w - mx], cv2.TM_CCOEFF_NORMED).max())
 
 
-def outlet_windows(zone: List[float], ww: int, wh: int) -> Tuple[Rect, Rect, Rect]:
-    """From the outlet zone (fractions of the picture, as the setup measures
-    it: the hanging pad plus a margin) to pixel rectangles at size ww x wh:
+def outlet_windows(zone: List[float], ww: int, wh: int,
+                   toward: Tuple[float, float]) -> Tuple[Rect, Rect, Rect]:
+    """From the outlet zone to pixel rectangles at size ww x wh.
 
+    The outlet zone (fractions of the picture, measured by the setup) is the
+    stretch of paper between the machine and the box: there the pad lies on
+    rollers and rail, so a pad can be told from no pad by its colour, and no
+    box ever stands there. `toward` is where the box is (fractions): the pad
+    runs from the far end of the zone towards it, whichever way the camera
+    is turned.
+
+    Returns
     - the zone itself (left out of everything about the BOX),
-    - the watch window: the middle of the paper a little below the outlet.
-      Paper always covers it, whatever stands underneath, and it swings less
-      than the free end. It does not reach up to the outlet itself: the
-      machine's edge is the same in every picture and would make any two
-      pads "match";
-    - the mouth strip: right below the outlet, above anything that can lie
-      in a box — whether paper hangs there at all (a pad already stuffed
-      into the box shows through the window when the outlet is bare and
-      must not be taken for the next pad)."""
+    - the watch window: the middle of the paper, in the part of the stretch
+      nearest the machine. That is where the paper moves least when its free
+      end is dragged about, so the same pad still looks the same there;
+    - the presence strip: the middle of the paper along nearly the whole
+      stretch — is there paper at all."""
     ox, oy, ow, oh = zone
     x0, y0 = int(ox * ww), int(oy * wh)
     x1 = min(ww, int(round((ox + ow) * ww)))
     y1 = min(wh, int(round((oy + oh) * wh)))
     w, h = max(4, x1 - x0), max(4, y1 - y0)
-    ww_, wh_ = max(8, int(round(0.55 * w))), max(8, int(round(0.40 * h)))
-    wx = max(0, min(ww - ww_, x0 + (w - ww_) // 2))
-    wy = max(0, min(wh - wh_, y0 + int(round(0.20 * h))))
-    mh = max(4, int(round(0.12 * h)))
-    my = max(0, min(wh - mh, y0 + int(round(0.10 * h))))
-    return (x0, y0, w, h), (wx, wy, ww_, wh_), (wx, my, ww_, mh)
+    tx, ty = toward[0] * ww, toward[1] * wh
+    cx, cy = x0 + w / 2.0, y0 + h / 2.0
+    if abs(ty - cy) >= abs(tx - cx):               # the pad runs up/down the picture
+        aw = max(6, int(round(0.6 * w)))
+        ax = x0 + (w - aw) // 2
+        ph = max(6, int(round(0.8 * h)))
+        mouth = (ax, y0 + (h - ph) // 2, aw, ph)
+        ch = max(6, int(round(0.65 * h)))
+        edge = int(round(0.05 * h))
+        watch = (ax, (y1 - edge - ch) if ty < cy else (y0 + edge), aw, ch)
+    else:                                          # ... or across it
+        ah = max(6, int(round(0.6 * h)))
+        ay = y0 + (h - ah) // 2
+        pw = max(6, int(round(0.8 * w)))
+        mouth = (x0 + (w - pw) // 2, ay, pw, ah)
+        cw = max(6, int(round(0.65 * w)))
+        edge = int(round(0.05 * w))
+        watch = ((x1 - edge - cw) if tx < cx else (x0 + edge), ay, cw, ah)
+
+    def clamp(r: Rect) -> Rect:
+        rx, ry, rw, rh = r
+        rw, rh = min(rw, ww), min(rh, wh)
+        return (max(0, min(ww - rw, rx)), max(0, min(wh - rh, ry)), rw, rh)
+
+    return (x0, y0, w, h), clamp(watch), clamp(mouth)
 
 
-def paper_look(col: np.ndarray, gray: np.ndarray,
-               stats: Optional[Tuple[float, float]] = None) -> bool:
-    """Does this strip below the outlet show crumpled paper? col: the strip
-    in colour, gray: the same strip in grey at full resolution. Paper is
-    kraft-coloured and full of creases; the machine, the rollers and a
-    cardboard flap behind a bare outlet are grey, or as brown but smooth.
-    stats: brightness and creasing of the pads seen so far — the next ones
-    are about as bright, and not much smoother."""
-    if float(np.count_nonzero(brown_mask(col))) < 0.5 * col.shape[0] * col.shape[1]:
-        return False
-    rough = float(_creases(gray).std())
-    if stats is None:
-        return rough >= 2.5
-    # (pads differ a lot in how creased they are right at the outlet: only
-    # clearly smoother than paper is "not paper")
-    mean, ref_rough = stats
-    return (rough >= max(2.5, 0.25 * ref_rough)
-            and 0.6 * mean <= float(gray.mean()) <= 1.5 * mean)
+def outlet_lane(zone: List[float], ww: int, wh: int,
+                toward: Tuple[float, float]) -> Rect:
+    """The pad's lane: from the stretch between machine and box on towards
+    the box, as far as the picture goes, the middle 70% of the paper wide.
+    The pad lies there — on the rollers while the spot is empty, over the
+    wall of the box and far into it while one is packed — and every new pad
+    lies a little differently. So what shows in the lane is paper, never
+    box: a box is what stands left and right of it."""
+    ox, oy, ow, oh = zone
+    x0, y0 = int(ox * ww), int(oy * wh)
+    x1 = min(ww, int(round((ox + ow) * ww)))
+    y1 = min(wh, int(round((oy + oh) * wh)))
+    w, h = max(4, x1 - x0), max(4, y1 - y0)
+    tx, ty = toward[0] * ww, toward[1] * wh
+    cx, cy = x0 + w / 2.0, y0 + h / 2.0
+    if abs(ty - cy) >= abs(tx - cx):
+        lw = max(4, int(round(0.7 * w)))
+        lx = x0 + (w - lw) // 2
+        return (lx, 0, lw, y0) if ty < cy else (lx, y1, lw, wh - y1)
+    lh = max(4, int(round(0.7 * h)))
+    ly = y0 + (h - lh) // 2
+    return (0, ly, x0, lh) if tx < cx else (x1, ly, ww - x1, lh)
+
+
+def paper_share(col: np.ndarray) -> float:
+    """How much of this strip between machine and box is paper-coloured.
+    Paper is kraft-coloured; the rollers, the rail, the floor and the machine
+    it lies on are not. (How creased it is does not matter: a pad can be
+    quite smooth in places.)"""
+    return float(np.count_nonzero(brown_mask(col))) / max(1, col.shape[0] * col.shape[1])
+
+
+def paper_look(col: np.ndarray, gray: Optional[np.ndarray] = None) -> bool:
+    """Does this strip clearly show paper (for the setup's check)."""
+    return paper_share(col) >= 0.5
 
 
 def changed_mask(a: Tuple[np.ndarray, np.ndarray],
@@ -363,10 +406,14 @@ class StationMonitor:
         self.outlet_mask: Optional[np.ndarray] = None
         if cfg.outlet_zone:
             self.outlet, self.watch, self.mouth = outlet_windows(
-                cfg.outlet_zone, self.ww, self.wh)
+                cfg.outlet_zone, self.ww, self.wh, (zx + zw / 2.0, zy + zh / 2.0))
             x0, y0, w_, h_ = self.outlet
             self.outlet_mask = np.zeros((self.wh, self.ww), bool)
             self.outlet_mask[y0:y0 + h_, x0:x0 + w_] = True
+            if cfg.pad_method in ("auto", "outlet"):
+                lx, ly, lw, lh = outlet_lane(cfg.outlet_zone, self.ww, self.wh,
+                                             (zx + zw / 2.0, zy + zh / 2.0))
+                self.outlet_mask[max(0, ly):ly + lh, max(0, lx):lx + lw] = True
         # Where the outlet is known, pads are counted there: every pad the
         # machine hands over is one pad, however it is stuffed into the box
         # and however much of the box the hanging paper hides. Without it
@@ -403,7 +450,8 @@ class StationMonitor:
         self.pad_events: List[_PadOut] = []
         self._o_ref: Optional[np.ndarray] = None    # the paper as it last hung still
         self._o_ref_t = 0.0
-        self._o_stats: Optional[Tuple[float, float]] = None   # brightness, creasing of paper
+        self._o_paper_now = False                   # paper on the stretch, this frame
+        self._o_gone_t = 0.0                        # when the stretch last went bare
         self._o_prev = None                         # (picture, t, event) of the pad counted last
         self._o_present = False                     # a pad hangs from the outlet
         self._o_seen_any = False
@@ -485,10 +533,11 @@ class StationMonitor:
         if self.outlet_mask is not None:
             if self.pad_mode == "outlet" and cfg.count_pads:
                 self._outlet_update(tr, frame, small, motion)
-            # The paper hanging from the outlet is never part of a box. (Its
-            # movement is not masked: the box's own reach measure already
-            # leaves the outlet out, and a hand tearing a pad off there must
-            # still keep a reach open and keep the box's first picture clean.)
+            # The paper is never part of a box: not on the stretch between
+            # machine and box, and not in the pad's lane through the box.
+            # (Its movement is not masked: the box's own reach measure
+            # already leaves it out, and a hand at the paper must still keep
+            # a reach open and keep the box's first picture clean.)
             fg &= ~self.outlet_mask
         self.fg_since[~fg] = tr
         stable = fg & still
@@ -689,23 +738,24 @@ class StationMonitor:
         """Count pads where they come out of the machine. Two signs that the
         pad hanging there was taken, whichever comes first:
 
-        1. The strip right below the outlet no longer shows paper (the pad
-           was pulled off and the machine has not pushed out the next yet).
-        2. The paper hangs still again but is a DIFFERENT crumpled pad than
-           before (the machine pushed the next one out straight away).
+        1. The stretch between machine and box no longer shows paper (the
+           pad was pulled out and the machine has not pushed out the next).
+        2. The paper lies still again but is clearly a DIFFERENT crumpled
+           pad than before (the machine pushed the next one out at once).
 
-        The same pad hanging a little differently (dragged along by a box,
-        brushed by a hand) is recognised and not counted, and if the pad
-        that seemed gone turns out to hang there still (a hand was in front
-        of it), the count is taken back."""
+        The same pad lying a little differently (its end dragged along by a
+        box, pushed aside by a hand) is recognised and not counted, and if
+        the pad that seemed gone turns out to lie there still (an arm was in
+        front of it), the count is taken back."""
         cfg = self.cfg
         x, y, w, h = self.watch
         mx_, my_, mw_, mh_ = self.mouth
-        # (movement anywhere from the outlet down to the end of the window:
-        # a new pad sliding out reaches the outlet strip before the window,
-        # and nothing may be judged while it is still on its way)
-        mo = (float(np.count_nonzero(motion[my_:y + h, x:x + w]))
-              / (w * max(1, y + h - my_)))
+        # (movement anywhere on the stretch: nothing is judged while a new
+        # pad is still sliding out)
+        ux0, uy0 = min(x, mx_), min(y, my_)
+        ux1, uy1 = max(x + w, mx_ + mw_), max(y + h, my_ + mh_)
+        mo = (float(np.count_nonzero(motion[uy0:uy1, ux0:ux1]))
+              / max(1, (ux1 - ux0) * (uy1 - uy0)))
         self._o_recent.append(mo)
         quiet = float(np.median(self._o_recent)) < 0.015
         # The paper is compared at the camera's full resolution: two
@@ -713,18 +763,13 @@ class StationMonitor:
         fx, fy, fw_, fh_ = self.to_full(self.watch)
         patch = cv2.GaussianBlur(
             cv2.cvtColor(frame[fy:fy + fh_, fx:fx + fw_], cv2.COLOR_BGR2GRAY), (3, 3), 0)
-        fmx, fmy, fmw, fmh = self.to_full(self.mouth)
-        strip = cv2.cvtColor(frame[fmy:fmy + fmh, fmx:fmx + fmw], cv2.COLOR_BGR2GRAY)
 
-        paper_now = paper_look(small[my_:my_ + mh_, mx_:mx_ + mw_], strip, self._o_stats)
-
-        def learn_paper() -> None:
-            m, r = float(strip.mean()), float(_creases(strip).std())
-            if self._o_stats is None:
-                self._o_stats = (m, r)
-            else:
-                self._o_stats = (0.7 * self._o_stats[0] + 0.3 * m,
-                                 0.7 * self._o_stats[1] + 0.3 * r)
+        # Paper or no paper, with some give: a sleeve across half the
+        # stretch is not "no paper", and one facet of a new pad's leading
+        # end is not yet "paper".
+        share = paper_share(small[my_:my_ + mh_, mx_:mx_ + mw_])
+        paper_now = share >= (_PAPER_OFF if self._o_paper_now else _PAPER_ON)
+        self._o_paper_now = paper_now
 
         def taken(start: float, why: str) -> _PadOut:
             ev = _PadOut(start=start, end=tr)
@@ -755,9 +800,10 @@ class StationMonitor:
                 self._o_paper_since = tr
             if not self._o_present and tr - self._o_paper_since >= _PAPER_BACK_S:
                 self._o_present = True
-                self._o_ref = None               # not seen hanging still yet
+                self._o_ref = None               # not seen lying still yet
                 if self._o_seen_any:
-                    log.info("Outlet: a new pad came out")
+                    log.info("Outlet: a new pad came out (the stretch was bare for %.1f s)",
+                             self._o_paper_since - self._o_gone_t)
                 self._o_seen_any = True
         else:
             self._o_paper_since = None
@@ -766,10 +812,11 @@ class StationMonitor:
             if self._o_present and tr - self._o_bare_since >= _PAPER_GONE_S:
                 start = min(self._o_bare_since,
                             self._o_burst_start if self._o_burst else self._o_bare_since)
-                ev = taken(start, "the outlet is empty")
+                ev = taken(start, "no paper between machine and box")
                 self._o_prev = (self._o_ref, tr, ev)
                 self._o_present = False
                 self._o_ref = None
+                self._o_gone_t = self._o_bare_since
 
         # -- 2. the paper hanging still: the same pad or another one? ---------
         if not self._o_burst:
@@ -784,8 +831,7 @@ class StationMonitor:
                 if (quiet and self._o_present and paper_now
                         and tr - self._o_ref_t >= 1.0):
                     if self._o_ref is None:
-                        if not same_as_before():
-                            learn_paper()
+                        same_as_before()
                         self._o_ref, self._o_ref_t = patch.copy(), tr
                     elif same_pad(self._o_ref, patch) >= _WATCH_SAME:
                         # follow slow drift (light, paper relaxing)
@@ -810,23 +856,20 @@ class StationMonitor:
         if not (self._o_present and paper_now):
             return                               # bare outlet: part 1 covers it
         if self._o_ref is None:
-            if not same_as_before():
-                learn_paper()
+            same_as_before()
             self._o_ref, self._o_ref_t = patch.copy(), tr
             return
         sim = same_pad(self._o_ref, patch)
         log.debug("Outlet: still again after %.1f s; match with the pad before %.2f",
                   tr - self._o_burst_start, sim)
-        if sim >= _WATCH_SAME:
+        if sim > _WATCH_OTHER or same_as_before():
+            # The same pad — or not clearly another one (its end was lifted
+            # into a box, say, and it lies differently now): not counted.
             self._o_ref, self._o_ref_t = patch.copy(), tr
             return
-        if same_as_before():
-            self._o_ref, self._o_ref_t = patch.copy(), tr
-            return
-        ev = taken(self._o_burst_start, "the next one hangs there")
+        ev = taken(self._o_burst_start, "the next one lies there")
         self._o_prev = (self._o_ref, tr, ev)
         self._o_ref, self._o_ref_t = patch.copy(), tr
-        learn_paper()
 
     # -- pads: per reach --------------------------------------------------------
 
@@ -1087,8 +1130,11 @@ class StationMonitor:
         no longer covers its recorded outline and has gone still, re-measure.
         A box that still covers its outline keeps it, so paper hanging from
         the machine next to it is never absorbed into the box."""
-        if s.low_since is not None:
-            return          # leaving: whatever else stands there is not this box
+        if s.low_since is not None or s.cov < self.cfg.present_cover:
+            # Leaving, or more than half gone: whatever else lies there (the
+            # pad the machine pushed out, say) is not this box. A box that
+            # was only nudged still covers most of its old outline.
+            return
         if not force and (s.cov >= _GEOMETRY_KEEP or tr - s.geo_t < _GEOMETRY_EVERY_S
                           or s.act >= self.cfg.reach_end_motion):
             return
@@ -1136,7 +1182,7 @@ class StationMonitor:
         an arm across it, or a box that is simply not completely in view.
         Whatever is clearly fatter than the part crossing the edge is kept;
         thin parts hanging off it that run to the edge are arms and go. If
-        nothing fat is left the whole blob was an arm: None."""
+        nothing fat is left and the blob is arm-sized, it was an arm: None."""
         contact = self._edge_contact(piece)
         if contact == 0:
             return piece
@@ -1145,7 +1191,11 @@ class StationMonitor:
         dt = cv2.distanceTransform(_as_u8(piece), cv2.DIST_L2, 3)
         core = dt >= r
         if not core.any():
-            return None
+            # Nowhere fatter than where it crosses the edge: an arm — unless
+            # it is far too big for one. A box that runs out of the picture,
+            # with the pad lying across its middle, shows as two tall strips
+            # at the picture edge, each shaped just like an arm.
+            return None if area < 0.5 * self.min_area else piece
         near_core = cv2.distanceTransform(_as_u8(~core), cv2.DIST_L2, 3) <= 2.0 * r
         rest = _as_u8(piece & ~near_core)
         n, labels, stats, _ = cv2.connectedComponentsWithStats(rest, connectivity=8)
@@ -1677,6 +1727,9 @@ class StationMonitor:
                           "rejected": self._tr < c.rejected_until})
         return {
             "outlet": self.to_full(self.outlet) if self.outlet else None,
+            # whether paper lies on the stretch right now (None: not watched)
+            "outlet_paper": (self._o_paper_now if (self.outlet is not None
+                                                  and self.pad_mode == "outlet") else None),
             "roi": self.to_full(self.roi),
             "zone": self.to_full((int(zx0), int(zy0), int(zx1 - zx0), int(zy1 - zy0))),
             "sessions": sessions,

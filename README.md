@@ -54,12 +54,13 @@ Station mode:
   is ignored.
 - **Direction-free**: a box may arrive and leave either way along the
   rollers, or be lifted on and off.
-- **Pads counted where they come out of the machine**: the paper below the
-  outlet is watched; the pad hanging there gone, or a different pad hanging
-  there, is one pad taken — however it is stuffed into the box, and without
-  any pause between pads. The same pad pushed aside, or paper re-arranged in
-  the box, is not a pad. (Without the outlet measured: per reach into the
-  box.)
+- **Pads counted where they come out of the machine**: the stretch of paper
+  between the machine and the box is watched. There the pad lies on rollers,
+  so paper can be told from no paper by its colour; the paper gone from that
+  stretch, or a clearly different pad lying there, is one pad pulled out —
+  however it is stuffed into the box, and without any pause between pads.
+  The same pad pushed aside, or paper re-arranged in the box, is not a pad.
+  (Where the camera cannot see that stretch: per reach into the box.)
 - **Explains itself**: the panel says what the camera sees right now, why
   something at the spot is not taken as a box, and what it decided last;
   every decision goes to `data/boxcounter.log`. `--record` saves the raw

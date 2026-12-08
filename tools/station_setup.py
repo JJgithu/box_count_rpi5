@@ -1,17 +1,18 @@
-"""Set up the packing-station counter: two or three pictures.
+"""Set up the packing-station counter: three pictures.
 
     python3 tools/station_setup.py
 
-1. With the packing spot EMPTY, it takes a picture of the spot.
-2. With an EMPTY BOX standing on the spot, it takes a second picture.
-3. (Optional, recommended) After a pad is pulled off the machine and the
-   next one has come out, a third picture: the difference shows where pads
-   hang out of the machine, so that paper is never taken for part of a box
-   or for a hand, and pads can be counted where they come out.
+1. With the packing spot EMPTY (the pad lying there as it comes out of the
+   machine), it takes a picture of the spot.
+2. With an EMPTY BOX standing on the spot, that same pad lying into it, it
+   takes a second picture.
+3. After that pad is pulled out and the next one has come, a third.
 
-From the difference it measures where the box stands and how big it looks,
-checks the camera sees all of it, and offers to save that to the config
-(a backup of the config is kept). Works on the Pi's own screen or over SSH:
+From the first two it measures where the box stands and how big it looks.
+From the last two it finds the stretch of paper between the machine and the
+box — paper lying on rollers, where a pad can be told from no pad — which
+is where pads are counted. It says what it found and offers to save that to
+the config (a backup of the config is kept). Works on the Pi's own screen or over SSH:
 everything is shown as text. The pictures are also saved in data/ so they
 can be looked at or sent along when asking for help.
 
@@ -38,8 +39,8 @@ from boxcounter import asciiview                        # noqa: E402
 from boxcounter.camera import create_source             # noqa: E402
 from boxcounter.config import load_config               # noqa: E402
 from boxcounter.configedit import apply_to_file         # noqa: E402
-from boxcounter.station import (_WATCH_SAME, brown_mask, foreground,   # noqa: E402
-                                outlet_windows, paper_look, same_pad)
+from boxcounter.station import (_WATCH_OTHER, brown_mask, foreground,   # noqa: E402
+                                outlet_lane, outlet_windows, paper_look, same_pad)
 
 _CSI = "\x1b["
 _BOLD, _DIM, _RESET = f"{_CSI}1m", f"{_CSI}2m", f"{_CSI}0m"
@@ -138,8 +139,32 @@ def analyse(empty: np.ndarray, box: np.ndarray, cfg) -> dict:
             best, best_score = i, score
     comp = labels == best
     x, y, w, h = (int(v) for v in stats[best, :4])
-    area = int(stats[best, cv2.CC_STAT_AREA])
-    brown = float(np.count_nonzero(brown_mask(b)[comp])) / max(1, area)
+    # The pad lying across the box can cut it in two as the camera sees it
+    # (paper on cardboard hardly differs from paper on rollers): another
+    # sizeable piece level with this one, with paper or cardboard in
+    # between, is the other half of the same box.
+    kraft = brown_mask(b)
+    for i in range(1, n):
+        if i == best or stats[i, cv2.CC_STAT_AREA] < 0.25 * stats[best, cv2.CC_STAT_AREA]:
+            continue
+        ix, iy, iw, ih = (int(v) for v in stats[i, :4])
+        level = min(y + h, iy + ih) - max(y, iy)
+        upright = min(x + w, ix + iw) - max(x, ix)
+        if level >= 0.5 * min(h, ih):                    # side by side
+            g0, g1 = min(x + w, ix + iw), max(x, ix)
+            between = kraft[max(y, iy):min(y + h, iy + ih), g0:g1]
+        elif upright >= 0.5 * min(w, iw):                # one above the other
+            g0, g1 = min(y + h, iy + ih), max(y, iy)
+            between = kraft[g0:g1, max(x, ix):min(x + w, ix + iw)]
+        else:
+            continue
+        if between.size == 0 or between.mean() >= 0.6:
+            comp |= labels == i
+    ys_, xs_ = np.nonzero(comp)
+    x, y = int(xs_.min()), int(ys_.min())
+    w, h = int(xs_.max()) - x + 1, int(ys_.max()) - y + 1
+    area = int(np.count_nonzero(comp))
+    brown = float(np.count_nonzero(kraft[comp])) / max(1, area)
     edge = []
     x0, y0 = int(rx * ww), int(ry * wh)
     x1, y1 = int((rx + rw) * ww) - 1, int((ry + rh) * wh) - 1
@@ -159,54 +184,52 @@ def analyse(empty: np.ndarray, box: np.ndarray, cfg) -> dict:
     return out
 
 
-def find_outlet(box: np.ndarray, after: np.ndarray, cfg, res: dict) -> Optional[dict]:
-    """Where the pad hangs: what differs between 'box, old pad' and
-    'box, new pad'. Returns {"zone": [x, y, w, h] fractions, "frac": ...}."""
-    st = cfg.station
+def find_outlet(box: np.ndarray, after: Optional[np.ndarray], cfg, res: dict
+                ) -> Optional[dict]:
+    """The stretch of paper between the machine and the box: where the pad
+    lies on rollers and rail, so that a pad can be told from no pad, and
+    where no box ever stands. It is what is paper-coloured in the picture
+    with the box (and in the one with the next pad), outside the box's
+    outline and touching it. Returns {"zone": [x, y, w, h] fractions, ...}."""
     size = res["size"]
-    a = cv2.GaussianBlur(cv2.resize(box, size, interpolation=cv2.INTER_AREA), (3, 3), 0)
-    b = cv2.GaussianBlur(cv2.resize(after, size, interpolation=cv2.INTER_AREA), (3, 3), 0)
-    raw, _ = foreground(b, a.astype(np.float32), a, st.diff_threshold, False)
-    m = cv2.morphologyEx(raw.astype(np.uint8), cv2.MORPH_OPEN,
-                         cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3)))
-    m = cv2.morphologyEx(m, cv2.MORPH_CLOSE,
-                         cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))
-    n, labels, stats, _ = cv2.connectedComponentsWithStats(m, connectivity=8)
-    if n <= 1:
-        return None
     ww, wh = size
-    # the pad: the biggest change (a hand or the torn pad lying around would
-    # be somewhere else) ...
-    best = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
-    x, y, w, h = (int(v) for v in stats[best, :4])
-    keep = labels == best
-    # ... together with the other patches of the same strip of paper: two
-    # crumpled pads look alike in places, so the change comes in patches one
-    # above the other.
-    # (Only paper-coloured patches: the machine's screen right above the
-    # outlet changes too when a pad is made.)
-    paper = brown_mask(a) | brown_mask(b)
+
+    def small(img):
+        return cv2.GaussianBlur(cv2.resize(img, size, interpolation=cv2.INTER_AREA), (3, 3), 0)
+
+    paper = brown_mask(small(box))
+    if after is not None:
+        paper &= brown_mask(small(after))
+    x, y, w, h = res["bbox"]
+    gap = max(2, int(0.015 * max(ww, wh)))            # the box's rim and its shadow
+    outside = paper.copy()
+    outside[max(0, y - gap):y + h + gap, max(0, x - gap):x + w + gap] = False
+    m = cv2.morphologyEx(outside.astype(np.uint8), cv2.MORPH_OPEN,
+                         cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3)))
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(m, connectivity=8)
+    near = np.zeros((wh, ww), bool)
+    near[max(0, y - 3 * gap):y + h + 3 * gap, max(0, x - 3 * gap):x + w + 3 * gap] = True
+    best, best_area = 0, 0
     for i in range(1, n):
-        if i == best or stats[i, cv2.CC_STAT_AREA] < 0.05 * stats[best, cv2.CC_STAT_AREA]:
-            continue
-        ix, iy, iw, ih = (int(v) for v in stats[i, :4])
-        overlap = min(x + w, ix + iw) - max(x, ix)
-        gap = max(iy - (y + h), y - (iy + ih))
-        patch = labels == i
-        if (overlap >= 0.5 * min(w, iw) and gap <= 0.12 * wh
-                and np.count_nonzero(paper & patch) >= 0.6 * np.count_nonzero(patch)):
-            keep |= patch
-    ys, xs = np.nonzero(keep)
-    x, y = int(xs.min()), int(ys.min())
-    w, h = int(xs.max()) - x + 1, int(ys.max()) - y + 1
-    area = int(np.count_nonzero(keep))
-    frac = area / float(ww * wh)
-    mx, my = max(2, int(0.12 * w)), max(2, int(0.12 * h))
-    x0, y0 = max(0, x - mx), max(0, y - my)
-    x1, y1 = min(ww, x + w + mx), min(wh, y + h + my)
-    return {"zone": [round(x0 / ww, 3), round(y0 / wh, 3),
-                     round((x1 - x0) / ww, 3), round((y1 - y0) / wh, 3)],
-            "frac": frac, "mask": keep}
+        area = int(stats[i, cv2.CC_STAT_AREA])
+        if area > best_area and (near & (labels == i)).any():
+            best, best_area = i, area
+    if best == 0:
+        return None
+    comp = labels == best
+    sx, sy, sw, sh = (int(v) for v in stats[best, :4])
+    # Its solid part: a thin paper-coloured line along the box's edge, or a
+    # scrap sticking out, must not stretch the rectangle past the paper.
+    sub = comp[sy:sy + sh, sx:sx + sw]
+    cols = np.nonzero(sub.mean(axis=0) >= 0.5)[0]
+    if cols.size:
+        rows = np.nonzero(sub[:, cols.min():cols.max() + 1].mean(axis=1) >= 0.5)[0]
+        if rows.size:
+            sx, sw = sx + int(cols.min()), int(cols.max() - cols.min() + 1)
+            sy, sh = sy + int(rows.min()), int(rows.max() - rows.min() + 1)
+    return {"zone": [round(sx / ww, 3), round(sy / wh, 3),
+                     round(sw / ww, 3), round(sh / wh, 3)],
+            "frac": best_area / float(ww * wh), "px": (sw, sh), "mask": comp}
 
 
 def propose(res: dict, cfg) -> dict:
@@ -236,23 +259,30 @@ def propose(res: dict, cfg) -> dict:
 MAX_HIDDEN = 0.5       # an outlet zone hiding more of the box than this is not saved
 
 
-def box_hidden_by(zone: List[float], res: dict) -> float:
-    """How much of the box, as found in step 2, lies inside the outlet zone.
-    The counter leaves the outlet zone out when it looks for boxes, so that
-    part of the box is invisible to it."""
+def box_hidden_by(zone: List[float], res: dict,
+                  packing_zone: Optional[List[float]] = None) -> float:
+    """How much of the box, as found in step 2, the counter will not look at:
+    what lies on the stretch between machine and box and — where the packing
+    zone is given — in the pad's lane through the box."""
     ww, wh = res["size"]
     zx, zy, zw, zh = zone
     x0, y0 = int(zx * ww), int(zy * wh)
     x1, y1 = int((zx + zw) * ww), int((zy + zh) * wh)
     mask = res["mask"]
     total = max(1, int(np.count_nonzero(mask)))
-    return float(np.count_nonzero(mask[y0:y1, x0:x1])) / total
+    out = np.zeros(mask.shape, bool)
+    out[y0:y1, x0:x1] = True
+    if packing_zone is not None:
+        px, py, pw, ph = packing_zone
+        lx, ly, lw, lh = outlet_lane(zone, ww, wh, (px + pw / 2.0, py + ph / 2.0))
+        out[max(0, ly):ly + lh, max(0, lx):lx + lw] = True
+    return float(np.count_nonzero(mask & out)) / total
 
 
 def add_outlet(updates: dict, out: dict, res: dict) -> float:
     """Save the outlet zone unless it would hide most of the box; size the
     smallest accepted box by what stays visible. Returns the hidden part."""
-    hidden = box_hidden_by(out["zone"], res)
+    hidden = box_hidden_by(out["zone"], res, updates.get("station.zone"))
     if hidden > MAX_HIDDEN:
         return hidden
     updates["station.outlet_zone"] = out["zone"]
@@ -262,15 +292,17 @@ def add_outlet(updates: dict, out: dict, res: dict) -> float:
     return hidden
 
 
-def check_outlet(box: np.ndarray, after: np.ndarray, zone: List[float], res: dict) -> dict:
+def check_outlet(box: np.ndarray, after: np.ndarray, zone: List[float],
+                 packing_zone: List[float], res: dict) -> dict:
     """Can pads be counted at the machine? The counter's own two tests, run
     on the pictures of step 2 (old pad) and step 3 (next pad): it must see
-    paper right below the outlet in both, and it must tell the two pads
-    apart."""
+    paper on the stretch between machine and box in both, and it should
+    tell the two pads apart."""
     ww, wh = res["size"]
     fh, fw = box.shape[:2]
     sx, sy = fw / float(ww), fh / float(wh)
-    _, watch, mouth = outlet_windows(zone, ww, wh)
+    zx, zy, zw, zh = packing_zone
+    _, watch, mouth = outlet_windows(zone, ww, wh, (zx + zw / 2.0, zy + zh / 2.0))
 
     def full(r):
         return (int(round(r[0] * sx)), int(round(r[1] * sy)),
@@ -288,8 +320,9 @@ def check_outlet(box: np.ndarray, after: np.ndarray, zone: List[float], res: dic
         patches.append(cv2.GaussianBlur(
             cv2.cvtColor(img[fy:fy + fh_, fx:fx + fw_], cv2.COLOR_BGR2GRAY), (3, 3), 0))
     out["match"] = same_pad(patches[0], patches[1])
-    out["ok"] = bool(out["paper_before"] and out["paper_after"]
-                     and out["match"] < _WATCH_SAME)
+    out["paper"] = bool(out["paper_before"] and out["paper_after"])
+    out["tells_apart"] = bool(out["match"] <= _WATCH_OTHER)
+    out["ok"] = out["paper"]
     return out
 
 
@@ -370,8 +403,8 @@ def main() -> int:
             input(f"\n  {_BOLD}{prompt}{_RESET} ")
 
     _h("Packing-station setup")
-    print("  Pictures of: the empty packing spot, an empty box on it, and\n"
-          "  (optional) the machine after it has pushed out a new pad.\n"
+    print("  Three pictures: the empty packing spot with the pad lying there,\n"
+          "  an empty box on it, and the box with the next pad.\n"
           "  Stop the counter first if it is running (the camera can only be\n"
           "  used by one program):  sudo systemctl stop boxcounter")
     try:
@@ -385,8 +418,8 @@ def main() -> int:
     try:
         _h("Step 1 of 3 — the EMPTY spot")
         print("  Clear the rollers in front of the machine: no box, no hands.\n"
-              "  Leave a pad hanging from the machine if one normally hangs there\n"
-              "  — and keep that same pad hanging for step 2.")
+              "  Leave the pad lying there as it comes out of the machine — and\n"
+              "  keep that same pad for step 2.")
         ask("Press Enter when the spot is empty...")
         print("  Taking the picture — keep your hands out of view...")
         empty = grab.median(args.frames, args.empty_at)
@@ -397,8 +430,8 @@ def main() -> int:
 
         _h("Step 2 of 3 — an EMPTY BOX on the spot")
         print("  Put an empty box exactly where it stands while it is packed,\n"
-              "  flaps open the way they normally are. Then step back. The pad\n"
-              "  hanging from the machine may hang over the box — leave it as is.")
+              "  flaps the way they normally are, the SAME pad lying into it the\n"
+              "  way it does when you pack. Then step back.")
         ask("Press Enter when the box is in place and your hands are away...")
         print("  Taking the picture...")
         box = grab.median(args.frames, args.box_at)
@@ -408,13 +441,12 @@ def main() -> int:
         _ok("got it")
 
         outlet_img = None
-        _h("Step 3 of 3 — where the pads come out")
-        print("  This is what lets the counter count pads at the machine.\n"
-              "  Leave the box where it is. Pull the hanging pad off the machine\n"
-              "  and put it ASIDE (not in the box, not on the rollers), and let\n"
-              "  the machine push out the next one. Then step back.")
+        _h("Step 3 of 3 — the next pad")
+        print("  Leave the box where it is. Pull the pad out of the machine and\n"
+              "  put it ASIDE (not in the box, not on the rollers), and let the\n"
+              "  machine push out the next one. Then step back.")
         if interactive:
-            ans = input(f"\n  {_BOLD}Press Enter when the new pad hangs still "
+            ans = input(f"\n  {_BOLD}Press Enter when the new pad lies still "
                         f"(or type s and Enter to skip)...{_RESET} ").strip().lower()
             if ans != "s":
                 print("  Taking the picture...")
@@ -467,49 +499,44 @@ def main() -> int:
               "        (someone walking by, lights). If the result looks wrong,\n"
               "        run the setup again.")
 
-    # Pads: at the machine if step 3 shows the camera can do it, otherwise
-    # per reach into the box. (Always written, so an outlet measured for an
-    # earlier camera position does not linger.)
+    # Pads: at the machine if the camera sees the paper where it comes out,
+    # otherwise per reach into the box. (Always written, so an outlet
+    # measured for an earlier camera position does not linger.)
     updates["station.outlet_zone"] = []
     updates["station.pad_method"] = "auto"
     if outlet_img is not None:
-        out = find_outlet(box, outlet_img, cfg, res)
         out_dir.mkdir(parents=True, exist_ok=True)
         cv2.imwrite(str(out_dir / "setup_outlet.jpg"), outlet_img)
-        if out is None or out["frac"] < 0.002:
-            _warn("I could not see the pad change at the machine — is the outlet in\n"
-                  "        the picture? Pads will be counted per reach into the box.")
-        elif out["frac"] > 0.35:
-            _warn("too much of the picture changed in step 3 (someone in view?);\n"
-                  "        the outlet was not saved. Run the setup again to retry.")
-        else:
-            hidden = add_outlet(updates, out, res)
-            if not updates["station.outlet_zone"]:
-                _warn(f"the pad hangs over {hidden:.0%} of the box as the camera sees it.\n"
-                      "        Leaving that much out would hide the box, so the outlet was\n"
-                      "        not saved. Pads will be counted per reach into the box.")
-            else:
-                _ok(f"outlet found: the hanging pad covers {out['frac']:.0%} of the picture")
-                print("        That area is no longer looked at as part of the box"
-                      + (f"\n        ({hidden:.0%} of the box; the smallest box size is"
-                         " lowered to match)." if hidden > 0.02 else "."))
-                chk = check_outlet(box, outlet_img, out["zone"], res)
-                if chk["ok"]:
-                    _ok("pads will be counted at the machine: every pad pulled off "
-                        "counts once\n        (the camera sees the paper below the outlet "
-                        "and tells the two pads apart)")
-                else:
-                    updates["station.pad_method"] = "reach"
-                    if not (chk["paper_before"] and chk["paper_after"]):
-                        why = ("the camera does not see paper right below the outlet "
-                               "in both pictures")
-                    else:
-                        why = (f"the two pads look the same to the camera "
-                               f"(match {chk['match']:.2f})")
-                    _warn(f"pads cannot be counted at the machine: {why}.\n"
-                          "        They will be counted per reach into the box instead.")
+    out = find_outlet(box, outlet_img, cfg, res)
+    if out is None or out["frac"] < 0.004 or min(out["px"]) < 8:
+        _warn("I cannot see paper between the machine and the box. To count pads\n"
+              "        at the machine, the camera must see the pad where it comes\n"
+              "        out, with some rollers between the machine and the box.\n"
+              "        Pads will be counted per reach into the box (less exact).")
     else:
-        print("  Step 3 skipped: pads will be counted per reach into the box.")
+        add_outlet(updates, out, res)
+        if not updates["station.outlet_zone"]:
+            _warn("the paper found lies over the box, not between the machine and\n"
+                  "        the box. Pads will be counted per reach into the box.")
+        else:
+            _ok(f"paper found between the machine and the box ({out['frac']:.0%} of the "
+                "picture):\n        that stretch is watched for pads coming out")
+            if outlet_img is None:
+                _ok("pads will be counted at the machine: every pad pulled out counts once")
+            else:
+                chk = check_outlet(box, outlet_img, out["zone"], updates["station.zone"], res)
+                if not chk["paper"]:
+                    updates["station.outlet_zone"] = []
+                    _warn("that stretch does not show paper in both pictures — was the\n"
+                          "        next pad out when you pressed Enter? Run the setup again\n"
+                          "        to retry. Pads will be counted per reach for now.")
+                else:
+                    _ok("pads will be counted at the machine: every pad pulled out "
+                        "counts once")
+                    if not chk["tells_apart"]:
+                        print("        (The two pads look alike to the camera there. That is\n"
+                              "        fine as long as the rollers show for a moment between\n"
+                              "        one pad and the next.)")
 
     picture = save_pictures(out_dir, empty, box, res, updates)
     print(f"\n  Pictures saved: {picture} (the box in green, the packing zone\n"

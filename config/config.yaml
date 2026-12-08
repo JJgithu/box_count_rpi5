@@ -130,21 +130,23 @@ station:
   box_color: brown            # brown = only cardboard-coloured things can be
                               # a box (keeps dark clothes and sleeves out);
                               # any = no colour check
-  outlet_zone: []             # where the pad hangs out of the machine,
-                              # measured by tools/station_setup.py step 3.
-                              # That paper is never taken for part of a box,
-                              # and pads are counted there. [] = not measured
+  outlet_zone: []             # the stretch of paper between the machine and
+                              # the box, found by tools/station_setup.py:
+                              # where the pad lies on rollers and rail. Pads
+                              # are counted there, and no box ever stands
+                              # there. [] = not found / not measured
   count_pads: true
   pad_method: auto            # auto   = at the machine where outlet_zone is
                               #          measured, otherwise per reach
                               # outlet = at the machine (needs outlet_zone)
                               # reach  = per reach into the box
-  # AT THE MACHINE: the paper just below the outlet is watched. The pad
-  # hanging there gone, or a different pad hanging there = one pad taken.
-  # Works however the pad is stuffed into the box and without any pause
-  # between pads; each new pad only has to hang still for a moment.
-  outlet_quiet_seconds: 0.4   # how long the paper must hang still to be
-                              # compared with the pad before
+  # AT THE MACHINE: paper can be told from rollers by its colour. The paper
+  # gone from that stretch for a moment, or a clearly different pad lying
+  # there = one pad pulled out. Works however the pad is stuffed into the
+  # box and without any pause between pads.
+  outlet_quiet_seconds: 0.4   # how long the paper must lie still to be
+                              # compared with the pad before (only matters
+                              # where the next pad follows without a gap)
   # PER REACH: movement over the box, then the box quiet again for
   # quiet_seconds. If enough of the inside of the box looks different
   # afterwards (pad_min_change), a pad went in.
@@ -164,7 +166,7 @@ station:
                               # over it (packer starts the moment it arrives)
   depart_seconds: 0.4         # spot empty this long = the box has left
   # Every decision is written to data/boxcounter.log, e.g.
-  #   "Outlet: a pad was taken (the next one hangs there)"
+  #   "Outlet: a pad was taken (no paper between machine and box)"
   #   "Box 4 reach 2: 23% of the box changed (pad needs 6%) -> +1 pad"
   #   "Something at the spot is not taken as a box: too small to be a box ..."
 
