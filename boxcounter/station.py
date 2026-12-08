@@ -371,8 +371,12 @@ class StationMonitor:
     """Counts boxes at a packing station, the pads put in each, and the time."""
 
     def __init__(self, cfg: StationConfig, roi: List[float],
-                 frame_shape: Tuple[int, int], debug: bool = False):
+                 frame_shape: Tuple[int, int], debug: bool = False,
+                 photos: bool = False):
         self.cfg = cfg
+        # photos: also pick one picture of every box as it stood packed and
+        # hand it over with the count (CountEvent.photo).
+        self.photos = photos
         fh, fw = frame_shape[:2]
         self.fw, self.fh = fw, fh
         scale = min(1.0, cfg.work_width / float(fw))

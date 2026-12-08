@@ -12,7 +12,7 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass
-from typing import Dict, List, Tuple
+from typing import Any, Dict, List, Tuple
 
 from .tracker import Track
 
@@ -33,6 +33,12 @@ class CountEvent:
     pieces: Optional[int] = None          # pads placed into this box
     pack_seconds: Optional[float] = None  # arrival -> departure at the station
     box_number: Optional[int] = None      # running box count since last reset
+    # Station mode, with photos on: the picture of this box as it stood packed
+    # (a BGR camera frame), how that moment was chosen, and — once the
+    # pipeline has saved it — the file's path inside the photo folder.
+    photo: Optional[Any] = None
+    photo_note: str = ""
+    photo_file: Optional[str] = None
 
 
 _EDGE_PX = 2      # bbox closer than this to a travel-axis frame edge = touching
