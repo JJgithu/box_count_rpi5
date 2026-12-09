@@ -149,8 +149,9 @@ def main() -> int:
     cfg = load_config(args.config)
     out_dir = Path(args.out or Path(cfg.output.data_dir) / "sheets")
     out_dir.mkdir(parents=True, exist_ok=True)
-    for old in out_dir.glob("sheet_*.jpg"):
-        old.unlink()
+    for old in list(out_dir.glob("sheet_*.jpg")) + [out_dir / "outlet_timeline.jpg"]:
+        if old.exists():                 # (the sheets of the clip before)
+            old.unlink()
 
     cap = cv2.VideoCapture(args.clip)
     if not cap.isOpened():
@@ -195,7 +196,8 @@ def main() -> int:
             mon = StationMonitor(cfg.station, cfg.processing.roi, frame.shape[:2],
                                  debug=True)
         total += len(mon.update(frame, t))
-        if mon.outlet is not None and mon.pad_mode == "outlet":
+        if (mon.outlet is not None and mon.pad_mode == "outlet"
+                and cfg.station.count_pads):
             if timeline is None:
                 timeline = _Timeline(mon, fps)
             timeline.add(frame, mon)

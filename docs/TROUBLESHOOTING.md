@@ -26,11 +26,13 @@ decided what it decided. The full guide is [STATION.md](STATION.md).
   - `it reaches in from the picture edge like an arm` — only a narrow part
     of the box is in the picture. Raise or turn the camera so the whole box
     with its flaps is in view (the setup tool reports this).
-  - `it stands beside the pad's path, not where a box is packed` — where
-    pads are counted at the machine, the box being packed is the one the pad
-    comes out into. A box beside it (waiting, put aside) is left alone. If
-    this is said of the box you are packing, the camera or the machine has
-    moved since the setup: run `python3 tools/station_setup.py` again.
+- `now:` says `ignoring an object at the spot: it stands beside the pad's
+  path, not where a box is packed` (log: `Ignoring an object at the spot:
+  …`) — where pads are counted at the machine, the box being packed is the
+  one the pad comes out into. A box beside it (waiting, put aside) is left
+  alone. If this is said of the box you are packing, the camera or the
+  machine has moved since the setup: run `python3 tools/station_setup.py`
+  again.
 - No reason at all: the box stands outside `station.zone`, or the camera has
   moved since the setup. Run `python3 tools/station_setup.py` again.
 

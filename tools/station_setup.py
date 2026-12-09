@@ -150,20 +150,30 @@ def analyse(empty: np.ndarray, box: np.ndarray, cfg) -> dict:
     # between, is the other half of the same box.
     kraft = brown_mask(b)
     for i in range(1, n):
-        if i == best or stats[i, cv2.CC_STAT_AREA] < 0.25 * stats[best, cv2.CC_STAT_AREA]:
+        if i == best:
             continue
         ix, iy, iw, ih = (int(v) for v in stats[i, :4])
+        sizeable = stats[i, cv2.CC_STAT_AREA] >= 0.25 * stats[best, cv2.CC_STAT_AREA]
         level = min(y + h, iy + ih) - max(y, iy)
         upright = min(x + w, ix + iw) - max(x, ix)
         if level >= 0.5 * min(h, ih):                    # side by side
             g0, g1 = min(x + w, ix + iw), max(x, ix)
             between = kraft[max(y, iy):min(y + h, iy + ih), g0:g1]
+            as_deep = level >= 0.5 * max(h, ih)
         elif upright >= 0.5 * min(w, iw):                # one above the other
             g0, g1 = min(y + h, iy + ih), max(y, iy)
             between = kraft[g0:g1, max(x, ix):min(x + w, ix + iw)]
+            as_deep = upright >= 0.5 * max(w, iw)
         else:
             continue
-        if between.size == 0 or between.mean() >= 0.6:
+        if sizeable:
+            if between.size == 0 or between.mean() >= 0.6:
+                comp |= labels == i
+        elif (as_deep and g1 - g0 >= 8 and between.size and between.mean() >= 0.6
+              and stats[i, cv2.CC_STAT_AREA] >= 20):
+            # (The box stands off the middle: beyond the pad only a narrow
+            # part of it shows. It is as deep as the rest of the box, and
+            # the pad lies between the two.)
             comp |= labels == i
     ys_, xs_ = np.nonzero(comp)
     x, y = int(xs_.min()), int(ys_.min())
@@ -189,13 +199,14 @@ def analyse(empty: np.ndarray, box: np.ndarray, cfg) -> dict:
     return out
 
 
-def find_outlet(box: np.ndarray, after: Optional[np.ndarray], cfg, res: dict
-                ) -> Optional[dict]:
+def find_outlet(box: np.ndarray, after: Optional[np.ndarray], cfg, res: dict,
+                rank: int = 0) -> Optional[dict]:
     """The stretch of paper between the machine and the box: where the pad
     lies on rollers and rail, so that a pad can be told from no pad, and
     where no box ever stands. It is what is paper-coloured in the picture
     with the box (and in the one with the next pad), outside the box's
-    outline and touching it. Returns {"zone": [x, y, w, h] fractions, ...}."""
+    outline and touching it — the biggest such piece (rank 1: the second
+    biggest, ...). Returns {"zone": [x, y, w, h] fractions, ...}."""
     size = res["size"]
     ww, wh = size
 
@@ -205,6 +216,13 @@ def find_outlet(box: np.ndarray, after: Optional[np.ndarray], cfg, res: dict
     paper = brown_mask(small(box))
     if after is not None:
         paper &= brown_mask(small(after))
+    # (Only inside the region the counter looks at, like the box itself: of
+    # a box wider than that region, the part outside it is cardboard
+    # "outside the box's outline, touching it" too — and not the paper.)
+    rx, ry, rw, rh = cfg.processing.roi
+    region = np.zeros((wh, ww), bool)
+    region[int(ry * wh):int((ry + rh) * wh), int(rx * ww):int((rx + rw) * ww)] = True
+    paper &= region
     x, y, w, h = res["bbox"]
     gap = max(2, int(0.015 * max(ww, wh)))            # the box's rim and its shadow
     outside = paper.copy()
@@ -214,13 +232,11 @@ def find_outlet(box: np.ndarray, after: Optional[np.ndarray], cfg, res: dict
     n, labels, stats, _ = cv2.connectedComponentsWithStats(m, connectivity=8)
     near = np.zeros((wh, ww), bool)
     near[max(0, y - 3 * gap):y + h + 3 * gap, max(0, x - 3 * gap):x + w + 3 * gap] = True
-    best, best_area = 0, 0
-    for i in range(1, n):
-        area = int(stats[i, cv2.CC_STAT_AREA])
-        if area > best_area and (near & (labels == i)).any():
-            best, best_area = i, area
-    if best == 0:
+    pieces = sorted(((int(stats[i, cv2.CC_STAT_AREA]), -i) for i in range(1, n)
+                     if (near & (labels == i)).any()), reverse=True)
+    if rank >= len(pieces):
         return None
+    best_area, best = pieces[rank][0], -pieces[rank][1]
     comp = labels == best
     sx, sy, sw, sh = (int(v) for v in stats[best, :4])
     # Its solid part: a thin paper-coloured line along the box's edge, or a
@@ -266,11 +282,61 @@ def propose(res: dict, cfg) -> dict:
 MAX_HIDDEN = 0.5       # an outlet zone hiding more of the box than this is not saved
 
 
+def box_side(zone: List[float], res: dict) -> List[float]:
+    """Where the box is, seen from the stretch of paper (a point, fractions
+    of the picture): straight on from the stretch, on the side the box's
+    outline lies on. (Not the middle of that outline: with a wide box and
+    the pad coming out into one end of it, the middle lies more to the side
+    than ahead, and the pad would be taken to run sideways.)"""
+    ww, wh = res["size"]
+    bx, by, bw, bh = res["bbox"]
+    sx, sy, sw, sh = zone[0] * ww, zone[1] * wh, zone[2] * ww, zone[3] * wh
+    # (the stretch was found outside the outline: the box is on one side of it)
+    gaps = {"above": sy - (by + bh), "below": by - (sy + sh),
+            "left": sx - (bx + bw), "right": bx - (sx + sw)}
+    side = max(gaps, key=lambda k: gaps[k])
+    if side in ("above", "below"):
+        return [round((sx + sw / 2.0) / ww, 3), round((by + bh / 2.0) / wh, 3)]
+    return [round((bx + bw / 2.0) / ww, 3), round((sy + sh / 2.0) / wh, 3)]
+
+
+def pad_goes_on(zone: List[float], res: dict, empty: np.ndarray, toward) -> bool:
+    """Does the pad go on from this piece of paper towards the box? In the
+    picture of the EMPTY spot the pad lies there on the rollers: the first
+    part of its lane beyond the piece is paper. (Another box standing next
+    to the box of the setup is paper-coloured and touches its outline too —
+    but towards the box of the setup there are bare rollers in that
+    picture.)"""
+    ww, wh = res["size"]
+    lx, ly, lw, lh = outlet_lane(zone, ww, wh, toward)
+    (ox, oy, ow, oh), _, _ = outlet_windows(zone, ww, wh, toward)
+    depth = max(4, int(0.05 * max(ww, wh)))
+    first = np.zeros((wh, ww), bool)
+    first[max(0, ly):ly + lh, max(0, lx):lx + lw] = True
+    nearby = np.zeros((wh, ww), bool)
+    nearby[max(0, oy - depth):oy + oh + depth, max(0, ox - depth):ox + ow + depth] = True
+    first &= nearby
+    n = int(np.count_nonzero(first))
+    small = cv2.GaussianBlur(cv2.resize(empty, (ww, wh), interpolation=cv2.INTER_AREA),
+                             (3, 3), 0)
+    return n > 0 and np.count_nonzero(brown_mask(small) & first) >= 0.5 * n
+
+
+def _towards(packing_zone: Optional[List[float]], toward) -> Optional[Tuple[float, float]]:
+    if toward is not None:
+        return float(toward[0]), float(toward[1])
+    if packing_zone is None:
+        return None
+    px, py, pw, ph = packing_zone
+    return px + pw / 2.0, py + ph / 2.0
+
+
 def box_hidden_by(zone: List[float], res: dict,
-                  packing_zone: Optional[List[float]] = None) -> float:
+                  packing_zone: Optional[List[float]] = None, toward=None) -> float:
     """How much of the box, as found in step 2, the counter will not look at:
-    what lies on the stretch between machine and box and — where the packing
-    zone is given — in the pad's lane through the box."""
+    what lies on the stretch between machine and box and — where it is known
+    which way the pad runs (toward, or the middle of the packing zone) — in
+    the pad's lane through the box."""
     ww, wh = res["size"]
     zx, zy, zw, zh = zone
     x0, y0 = int(zx * ww), int(zy * wh)
@@ -279,9 +345,9 @@ def box_hidden_by(zone: List[float], res: dict,
     total = max(1, int(np.count_nonzero(mask)))
     out = np.zeros(mask.shape, bool)
     out[y0:y1, x0:x1] = True
-    if packing_zone is not None:
-        px, py, pw, ph = packing_zone
-        lx, ly, lw, lh = outlet_lane(zone, ww, wh, (px + pw / 2.0, py + ph / 2.0))
+    target = _towards(packing_zone, toward)
+    if target is not None:
+        lx, ly, lw, lh = outlet_lane(zone, ww, wh, target)
         out[max(0, ly):ly + lh, max(0, lx):lx + lw] = True
     return float(np.count_nonzero(mask & out)) / total
 
@@ -290,15 +356,15 @@ MIN_BOX = 0.06         # a box found beside the pad is at least this much of the
 SMALL_BOX = 0.08       # a box showing less than this beside the pad is no good for the setup
 
 
-def station_zone(zone: List[float], packing_zone: List[float], roi: List[float]
-                 ) -> List[float]:
+def station_zone(zone: List[float], packing_zone: Optional[List[float]], roi: List[float],
+                 toward=None) -> List[float]:
     """Where boxes of any size can stand: everything on the box's side of
     the machine, across the whole picture — from the machine's end of the
-    stretch of paper to the picture edge the pad points at."""
+    stretch of paper to the picture edge the pad points at (toward: where
+    the box is, else the middle of the packing zone)."""
     ox, oy, ow, oh = zone
-    px, py, pw, ph = packing_zone
     rx, ry, rw, rh = roi
-    tx, ty = px + pw / 2.0, py + ph / 2.0
+    tx, ty = _towards(packing_zone, toward)
     cx, cy = ox + ow / 2.0, oy + oh / 2.0
     x0, y0, x1, y1 = rx, ry, rx + rw, ry + rh
     if abs(ty - cy) >= abs(tx - cx):            # the pad runs up/down the picture
@@ -317,15 +383,14 @@ def station_zone(zone: List[float], packing_zone: List[float], roi: List[float]
     return [x0, y0, round(max(0.0, x1 - x0), 3), round(max(0.0, y1 - y0), 3)]
 
 
-def pad_beside_lane(zone: List[float], packing_zone: List[float], res: dict,
-                    pictures) -> float:
+def pad_beside_lane(zone: List[float], packing_zone: Optional[List[float]], res: dict,
+                    pictures, toward=None) -> float:
     """How much of the picture a pad lying at the spot shows BESIDE its lane
     (the lane is the middle of the paper; a pad is wider, and lies a little
     differently every time). A box found beside the pad must be clearly
     bigger than that, or a pad on the empty rollers would pass for one."""
     ww, wh = res["size"]
-    px, py, pw, ph = packing_zone
-    toward = (px + pw / 2.0, py + ph / 2.0)
+    toward = _towards(packing_zone, toward)
     lx, ly, lw, lh = outlet_lane(zone, ww, wh, toward)
     bx, by, bw, bh = outlet_lane(zone, ww, wh, toward, share=1.6)
     beside = np.zeros((wh, ww), bool)
@@ -351,19 +416,17 @@ def add_outlet(updates: dict, out: dict, res: dict, empty: Optional[np.ndarray] 
     stand under the pad and are found when the pad is pulled out.)
     empty: the picture of the empty spot with the pad lying there.
     Returns the part of the box the pad's lane hides."""
-    hidden = box_hidden_by(out["zone"], res, updates.get("station.zone"))
+    # (where the box stands, seen from the stretch: the pad runs towards it)
+    toward = box_side(out["zone"], res)
+    hidden = box_hidden_by(out["zone"], res, toward=toward)
     if hidden > MAX_HIDDEN:
         return hidden
     updates["station.outlet_zone"] = out["zone"]
-    # (where the box stands, seen from the stretch: the pad runs towards it)
-    ww, wh = res["size"]
-    bx, by, bw, bh = res["bbox"]
-    updates["station.outlet_toward"] = [round((bx + bw / 2.0) / ww, 3),
-                                        round((by + bh / 2.0) / wh, 3)]
-    box_zone = updates["station.zone"]
-    updates["station.zone"] = station_zone(out["zone"], box_zone,
-                                           roi or [0.0, 0.0, 1.0, 1.0])
-    pad = pad_beside_lane(out["zone"], box_zone, res, [empty]) if empty is not None else 0.0
+    updates["station.outlet_toward"] = toward
+    updates["station.zone"] = station_zone(out["zone"], None, roi or [0.0, 0.0, 1.0, 1.0],
+                                           toward)
+    pad = (pad_beside_lane(out["zone"], None, res, [empty], toward)
+           if empty is not None else 0.0)
     updates["station.min_box_frac"] = round(max(MIN_BOX, 1.5 * pad), 3)
     updates["station.max_box_frac"] = 0.98
     return hidden
@@ -417,10 +480,12 @@ def measure(empty: np.ndarray, box: np.ndarray, after: Optional[np.ndarray], cfg
     (the stretch of paper was found: pads are counted at the machine and
     the settings are those of the station), "why" (why not: "no paper" |
     "over the box" | "check failed" | ""), "out" (find_outlet's result),
-    "check" (check_outlet's), "hidden" (how much of the box the pad hides)."""
+    "goes_on" (the first picture shows the pad going on from that stretch
+    towards the box), "check" (check_outlet's), "hidden" (how much of the
+    box the pad hides)."""
     res = analyse(empty, box, cfg)
     facts = {"refused": "", "stretch": False, "why": "", "out": None,
-             "check": None, "hidden": 0.0}
+             "goes_on": False, "check": None, "hidden": 0.0}
     if not res["found"] or res["area_frac"] < 0.01:
         facts["refused"] = "no box"
         return res, None, facts
@@ -432,10 +497,29 @@ def measure(empty: np.ndarray, box: np.ndarray, after: Optional[np.ndarray], cfg
     updates["station.outlet_zone"] = []
     updates["station.outlet_toward"] = []
     updates["station.pad_method"] = "auto"
+    def usable(found) -> bool:
+        return found is not None and found["frac"] >= 0.004 and min(found["px"]) >= 8
+
     out = find_outlet(box, after, cfg, res)
+    # Not everything paper-coloured that touches the box is the paper:
+    # another box standing next to it is, too. Of the biggest pieces, the
+    # first one the pad goes on from towards the box; if that shows for
+    # none of them, the biggest, as it is.
+    for rank in range(4):
+        piece = find_outlet(box, after, cfg, res, rank)
+        if piece is None:
+            break
+        if usable(piece) and pad_goes_on(piece["zone"], res, empty,
+                                         box_side(piece["zone"], res)):
+            out, facts["goes_on"] = piece, True
+            break
     facts["out"] = out
-    if out is None or out["frac"] < 0.004 or min(out["px"]) < 8:
+    if not usable(out):
         facts["why"] = "no paper"
+        if after is not None and usable(find_outlet(box, None, cfg, res)):
+            # Paper lay there in the second picture and does not in the
+            # third: the next pad was not out yet when it was taken.
+            facts["why"] = "check failed"
     else:
         facts["hidden"] = add_outlet(updates, out, res, empty, cfg.processing.roi)
         if not updates["station.outlet_zone"]:
@@ -446,6 +530,13 @@ def measure(empty: np.ndarray, box: np.ndarray, after: Optional[np.ndarray], cfg
             if not facts["check"]["paper"]:
                 facts["why"] = "check failed"
     facts["stretch"] = not facts["why"]
+    if res["area_frac"] < SMALL_BOX and (out is not None or facts["why"] != "no paper"):
+        # Paper at the box (if only a strip of it), and little of the box
+        # showing: it stands under the pad, peeping out beside it. Whatever
+        # became of the stretch, the settings of that sliver are no good to
+        # anyone.
+        facts["refused"] = "hardly shows"
+        return res, None, facts
     if not facts["stretch"]:
         # Without the stretch the pad's lane is not known, and nothing can
         # be told apart from a pad lying there but a box of about the size
@@ -453,9 +544,6 @@ def measure(empty: np.ndarray, box: np.ndarray, after: Optional[np.ndarray], cfg
         updates.update(base)
         updates["station.outlet_zone"] = []
         updates["station.outlet_toward"] = []
-    elif res["area_frac"] < SMALL_BOX:
-        facts["refused"] = "hardly shows"
-        return res, None, facts
     return res, updates, facts
 
 
@@ -550,9 +638,10 @@ def main() -> int:
         return 1
     try:
         _h("Step 1 of 3 — the EMPTY spot")
-        print("  Clear the rollers in front of the machine: no box, no hands.\n"
-              "  Leave the pad lying there as it comes out of the machine — and\n"
-              "  keep that same pad for step 2.")
+        print("  Clear the rollers in front of the machine: no box, no hands —\n"
+              "  and no other box waiting next to the spot, in any of the three\n"
+              "  pictures. Leave the pad lying there as it comes out of the\n"
+              "  machine — and keep that same pad for step 2.")
         ask("Press Enter when the spot is empty...")
         print("  Taking the picture — keep your hands out of view...")
         empty = grab.median(args.frames, args.empty_at)
@@ -658,11 +747,15 @@ def main() -> int:
     if facts["why"] == "no paper":
         _warn("I cannot see paper between the machine and the box. To count pads\n"
               "        at the machine, the camera must see the pad where it comes\n"
-              "        out, with some rollers between the machine and the box.\n"
+              "        out, with some rollers between the machine and the box (a\n"
+              "        hand's width at least: not the box right against the machine).\n"
               "        Pads will be counted per reach into the box (less exact).")
     elif facts["why"] == "over the box":
         _warn("the paper found lies over the box, not between the machine and\n"
-              "        the box. Pads will be counted per reach into the box.")
+              "        the box. Put the box so that the pad comes out into its\n"
+              "        MIDDLE — cardboard showing on both sides of the pad — with no\n"
+              "        other box next to it, and run the setup again.\n"
+              "        Pads will be counted per reach into the box for now.")
     elif facts["why"] == "check failed":
         _warn("the stretch between machine and box does not show paper in both\n"
               "        pictures — was the next pad out when you pressed Enter? Run\n"
@@ -670,7 +763,16 @@ def main() -> int:
     else:
         _ok(f"paper found between the machine and the box ({facts['out']['frac']:.0%} of the "
             "picture):\n        that stretch is watched for pads coming out")
-        _ok("pads will be counted at the machine: every pad pulled out counts once")
+        if cfg.station.count_pads:
+            _ok("pads will be counted at the machine: every pad pulled out counts once")
+        else:
+            _warn("pads are not counted: station.count_pads is off in the config")
+        if not facts["goes_on"]:
+            _warn("the first picture does not show the pad going on from that\n"
+                  "        stretch towards the box. If pads are not counted right\n"
+                  "        afterwards, run the setup again: the pad lying over the\n"
+                  "        empty rollers in step 1, the box of step 2 with the pad\n"
+                  "        coming out into its middle, no other box next to it.")
         if facts["check"] is not None and not facts["check"]["tells_apart"]:
             print("        (The two pads look alike to the camera there. That is\n"
                   "        fine as long as the rollers show for a moment between\n"
@@ -689,10 +791,13 @@ def main() -> int:
     for key, value in updates.items():
         print(f"  {key:<24} {value}")
     if stretch:
+        under = ("stands under the pad and is found each time the pad is\n   pulled out"
+                 if cfg.station.boxes_under_pad and cfg.station.count_pads else
+                 "stands under the pad and is not counted\n   (station.boxes_under_pad "
+                 "or count_pads is off in the config)")
         print(f"  {_DIM}(one setup for boxes of every size: a box is found beside the pad\n"
               f"   if at least {updates['station.min_box_frac']:.0%} of the picture shows of it there; a smaller\n"
-              f"   one stands under the pad and is found each time the pad is\n"
-              f"   pulled out){_RESET}")
+              f"   one {under}){_RESET}")
     else:
         print(f"  {_DIM}(min/max box size are fractions of the picture; smaller boxes\n"
               f"   down to {updates['station.min_box_frac']:.0%} of the picture still count){_RESET}")
@@ -714,7 +819,8 @@ def main() -> int:
     for c in changes:
         print(f"        {c}")
     _h("Next")
-    print("  Start the counter and pack a box:\n\n"
+    print("  Start the counter and pack a box (if it runs as a service:\n"
+          "  sudo systemctl start boxcounter):\n\n"
           "      python3 -m boxcounter\n\n"
           "  The line starting with 'now:' says what it sees: 'waiting for a\n"
           "  box', 'box at the station: 2 pads, 14 s', and the line 'last:' says\n"

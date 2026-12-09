@@ -157,6 +157,8 @@ def _draw_arm(frame: np.ndarray, hand: Tuple[float, float], shoulder_x: float) -
 
 def _render(bg: np.ndarray, st: dict, bw: int, bh: int) -> np.ndarray:
     frame = bg.copy()
+    for b in st.get("others") or ():         # boxes waiting, or put aside
+        _draw_box(frame, b["x"], b["w"], b["h"], b["color"], b.get("contents", []), b["top"])
     if st["box"] is not None:
         b = st["box"]
         _draw_box(frame, b["x"], b.get("w", bw), b.get("h", bh), b["color"], b["contents"],
@@ -200,7 +202,9 @@ def generate_real_station_video(path: Optional[str], pads_per_box=(3, 2), fps: i
                                 stray_pull: bool = False, stray_wait_s: float = 7.0,
                                 fold_aside: bool = False, fold_s: float = 0.8,
                                 slide_s: float = 1.0, lean: bool = False,
-                                lean_s: float = 0.6) -> dict:
+                                lean_s: float = 0.6, queue: bool = False,
+                                queue_gap: int = 30, queue_delay_s: float = 1.5,
+                                bystander: Optional[tuple] = None) -> dict:
     """Write the video (path None: only the setup pictures); return the truth.
 
     gap_s: pause between pads (hand out of the box). settle_s / end_s: pause
@@ -237,6 +241,15 @@ def generate_real_station_video(path: Optional[str], pads_per_box=(3, 2), fps: i
     while the spot is empty, someone's forearm lies across the paper right at
     the machine for lean_s seconds (dark sleeve: the stretch looks bare
     there, though the pad never moves) — no pad taken, and no box.
+
+    queue: the next box does not come from out of sight once the one before
+    has left: it slides up behind it while that one is being packed (from
+    queue_delay_s after it stopped), waits queue_gap pixels short of it —
+    beside the pad's path — and moves on to the spot when that is free.
+    bystander: (x, width, height, top) — a box pushed in beside the pad's
+    path before the first box comes, its left edge at x, that stands there
+    until the last one has left: put aside, never packed, not a box of the
+    count.
     """
     rng = np.random.default_rng(seed)
     prng = random.Random(seed)
@@ -277,6 +290,10 @@ def generate_real_station_video(path: Optional[str], pads_per_box=(3, 2), fps: i
     body_x = OUTLET_X + 4.0
     state = {"box": None, "hang": first, "hand": None, "carry": None,
              "body": (body_x, 26.0) if (packer and packer_at_start) else None}
+    if queue or bystander is not None:
+        state["others"] = []
+    # (queue) the next box on its way to where it waits
+    coming = {"box": None, "delay": 0, "i": 0, "n": 0, "x0": 0.0, "x1": 0.0}
     frames: List[dict] = []
     emerge = {"delay": 0}
     body = {"x": body_x, "target": body_x, "phase": 0.0}
@@ -292,6 +309,7 @@ def generate_real_station_video(path: Optional[str], pads_per_box=(3, 2), fps: i
             "hang": None if h is None else dict(h),
             "hand": state["hand"], "carry": state["carry"], "body": state["body"],
             "lean": state.get("lean"),
+            "others": [dict(b) for b in state.get("others") or ()],
         }
 
     def tick() -> None:
@@ -304,6 +322,15 @@ def generate_real_station_video(path: Optional[str], pads_per_box=(3, 2), fps: i
                 state["hang"] = new_hang()
         elif h["len"] < full_len(h) and h["pull"] == 0:
             h["len"] = min(float(full_len(h)), h["len"] + full_len(h) / max(1, S(emerge_s)))
+        nb = coming["box"]
+        if nb is not None:
+            if coming["delay"] > 0:
+                coming["delay"] -= 1
+            elif coming["i"] < coming["n"]:
+                if coming["i"] == 0:
+                    state["others"].append(nb)       # it comes into view
+                coming["i"] += 1
+                nb["x"] = int(_ease(coming["x0"], coming["x1"], coming["i"] / coming["n"]))
         if state["body"] is not None:
             body["phase"] += 1.0 / fps
             if prng.random() < 0.25 / fps:              # shifts weight now and then
@@ -468,14 +495,38 @@ def generate_real_station_video(path: Optional[str], pads_per_box=(3, 2), fps: i
         bw, bh, btop = sizes[len(truth_pads) - 1]
         park_x = OUTLET_X - bw // 2 - 6
         near_y = btop + bh
-        color = (84 + prng.randint(-6, 6), 124 + prng.randint(-6, 6),
-                 152 + prng.randint(-6, 6))
-        box = {"x": -bw - 40, "color": color, "contents": [],
-               "n": len(truth_pads) - 1, "parked": False, "w": bw, "h": bh, "top": btop}
-        state["box"] = box
-        t_in = len(frames)
-        slide_box(-bw - 40, park_x, slide_s, drag=46.0)
+        nb = coming["box"]
+        if nb is not None:
+            # (queue) it is waiting beside the pad's path, or still on its
+            # way there: from there on to the spot
+            while coming["delay"] > 0 or coming["i"] < coming["n"]:
+                emit(1)
+            state["others"].remove(nb)
+            coming["box"] = None
+            box = {"x": nb["x"], "color": nb["color"], "contents": [],
+                   "n": len(truth_pads) - 1, "parked": False, "w": bw, "h": bh, "top": btop}
+            state["box"] = box
+            t_in = len(frames)
+            slide_box(box["x"], park_x, 0.6 * slide_s, drag=46.0)
+        else:
+            color = (84 + prng.randint(-6, 6), 124 + prng.randint(-6, 6),
+                     152 + prng.randint(-6, 6))
+            box = {"x": -bw - 40, "color": color, "contents": [],
+                   "n": len(truth_pads) - 1, "parked": False, "w": bw, "h": bh, "top": btop}
+            state["box"] = box
+            t_in = len(frames)
+            slide_box(-bw - 40, park_x, slide_s, drag=46.0)
         box["parked"] = True
+        if queue and len(truth_pads) < len(pads_per_box):
+            w2, h2, top2 = sizes[len(truth_pads)]
+            x1 = park_x - int(queue_gap) - w2
+            if x1 > -w2 + 20:                        # (some of it shows while it waits)
+                coming.update(
+                    box={"x": -w2 - 40, "w": w2, "h": h2, "top": top2, "contents": [],
+                         "color": (84 + prng.randint(-6, 6), 124 + prng.randint(-6, 6),
+                                   152 + prng.randint(-6, 6))},
+                    delay=S(queue_delay_s), i=0, n=S(slide_s), x0=float(-w2 - 40),
+                    x1=float(x1))
         if settle_s > 0:
             wait(settle_s)
         for k in range(n_pads):
@@ -499,6 +550,17 @@ def generate_real_station_video(path: Optional[str], pads_per_box=(3, 2), fps: i
     truth_pads: List[int] = []
     truth_secs: List[float] = []
     wait(lead_s)                                    # the counter learns the spot
+    aside = None
+    if bystander is not None:
+        ax, aw, ah, atop = (int(v) for v in bystander)
+        afrom = -aw - 40 if ax + aw / 2 < OUTLET_X else W + 40
+        aside = {"x": afrom, "w": aw, "h": ah, "top": atop, "contents": [],
+                 "color": (84 + prng.randint(-6, 6), 124 + prng.randint(-6, 6),
+                           152 + prng.randint(-6, 6))}
+        state["others"].append(aside)
+        emit(S(1.0), lambda i, n: aside.__setitem__(
+            "x", int(_ease(afrom, ax, (i + 1) / n))))
+        wait(1.0)
     if packer and state["body"] is None:
         step_in()
         wait(0.8)
@@ -522,6 +584,11 @@ def generate_real_station_video(path: Optional[str], pads_per_box=(3, 2), fps: i
             wait(2.0)
     if packer and state["body"] is not None:
         step_out()
+    if aside is not None:
+        wait(1.0)
+        emit(S(1.0), lambda i, n: aside.__setitem__(
+            "x", int(_ease(ax, afrom, (i + 1) / n))))
+        state["others"].remove(aside)
     wait(4.0)
 
     if setup_dir:
@@ -535,7 +602,8 @@ def generate_real_station_video(path: Optional[str], pads_per_box=(3, 2), fps: i
         srng = np.random.default_rng(seed + 1000)
         pad_a = dict(frames[0]["hang"])
         color = (84, 124, 152)
-        base = {"box": None, "hang": pad_a, "hand": None, "carry": None, "body": None}
+        base = {"box": None, "hang": pad_a, "hand": None, "carry": None, "body": None,
+                "others": []}
         with_box = dict(base, box={"x": park_x, "color": color, "contents": [],
                                    "n": 0, "parked": True, "w": bw, "h": bh, "top": btop},
                         hang=dict(pad_a, shear=5.0))

@@ -52,8 +52,9 @@ Station mode:
   look like cardboard and sit in the packing zone; a hand or arm is none of
   these for long, and an arm lying across a box is cut off its outline.
 - **Only the box being packed**: where pads are counted at the machine, a
-  box is one the pad comes out into. A box standing beside it — waiting, or
-  put aside — is left alone.
+  box is one the pad comes out into. A box standing beside it — the next one
+  queueing up, or one put aside — is left alone, also while another box is
+  being packed (with a gap between them).
 - **Direction-free**: a box may arrive and leave either way along the
   rollers. (A big one may also be lifted on and off; a small one that
   stands under the pad should slide in and out sideways, where the camera
@@ -122,8 +123,8 @@ Already installed and updating from an older version? See
 [docs/STATION.md §1](docs/STATION.md#1-update-the-pi-to-this-version).
 (Boxes of every size with one setup, and the picture of every box, are on
 the branch `multiple_box_sizes` until merged: `git clone -b
-multiple_box_sizes …`, or `git checkout multiple_box_sizes` in an existing
-clone.)
+multiple_box_sizes …`, or — in an existing clone — the steps of STATION.md
+§1 (`git fetch origin` first, then `git checkout multiple_box_sizes`).)
 
 **Conveyor mode, not counting anything?** The wizard replays the real
 detection chain and tells you the exact stage that fails, then sets the
@@ -182,6 +183,7 @@ boxcounter/          the application package
   packing.py           pieces-per-box + pack-time monitor (conveyor)
   pipeline.py          main loop wiring it all together
   storage.py           SQLite + daily CSV persistence
+  photos.py            one picture of every packed box: names, saving, clearing out
   gpio_out.py          one pulse per box (PLC / stack light)
   webui.py             offline LAN dashboard with live MJPEG view
   status.py            live terminal panel (totals, averages, last box)

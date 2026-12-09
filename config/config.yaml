@@ -124,8 +124,9 @@ station:
                               # (see "photos:" below). "" = no name
   # Measured for your station by:  python3 tools/station_setup.py
   # (it fills in zone / min_box_frac / max_box_frac / box_color /
-  # outlet_zone). Done once, with a BIG box: boxes of every size are
-  # counted with it, there is nothing to set per box size.
+  # outlet_zone / outlet_toward, and sets pad_method and counting.mode).
+  # Done once, with a BIG box: boxes of every size are counted with it,
+  # there is nothing to set per box size.
   zone: [0.15, 0.10, 0.70, 0.80]  # where boxes are looked for, [x, y, w, h]
                               # fractions of the picture. The setup makes it
                               # everything on the box side of the machine
@@ -144,10 +145,12 @@ station:
                               # where the pad lies on rollers and rail. Pads
                               # are counted there, and no box ever stands
                               # there. [] = not found / not measured
-  outlet_toward: []           # where the box stands, seen from that stretch
-                              # ([x, y] of the middle of the setup's box):
-                              # the pad runs towards it. Measured by the
-                              # setup; [] = worked out from the zone
+  outlet_toward: []           # where the box stands, seen from that stretch:
+                              # [x, y] of a point straight on from the
+                              # stretch, on the side of the box (not the
+                              # middle of the box). The pad runs towards it.
+                              # Measured by the setup; [] = worked out from
+                              # the zone
   boxes_under_pad: true       # a box narrower than the pad stands UNDER it
                               # and hardly shows. It is found each time the
                               # pad is pulled out of the machine (that is

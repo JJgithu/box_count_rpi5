@@ -270,10 +270,16 @@ def main(argv=None) -> int:
                       f"change {st.pad_min_change:.0%} of it)")
             print(f"  outlet   : {st.outlet_zone if st.outlet_zone else 'not measured (setup step 3)'}")
             if st.count_pads and st.pad_method in ("auto", "outlet") and st.outlet_zone:
-                print("  sizes    : one setup for every box size; a box narrower than "
-                      "the pad is "
-                      + ("found under it" if st.boxes_under_pad
-                         else "not counted (boxes_under_pad is off)"))
+                if st.outlet_toward:
+                    print("  sizes    : one setup for every box size; a box narrower "
+                          "than the pad is "
+                          + ("found under it" if st.boxes_under_pad
+                             else "not counted (boxes_under_pad is off)"))
+                else:
+                    # (a zone and box sizes as an older setup saved them)
+                    print("  sizes    : the settings of ONE box size — run "
+                          "tools/station_setup.py again (with a big box) for "
+                          "boxes of every size")
             if cfg.photos.enabled:
                 from .photos import photo_dir
                 print(f"  photos   : on -> {photo_dir(cfg.photos, cfg.output.data_dir)} "

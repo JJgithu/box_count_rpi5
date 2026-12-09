@@ -78,10 +78,21 @@ Per frame, at a reduced resolution (station.work_width), with no ML:
    from under the pad to the side of the picture, or the next one in under
    it from there: along the rollers a box cannot get under the pad or out
    from under it unseen. Its time starts when it was seen sliding in.
+   A big box is never meant to go this way — it is followed far better the
+   usual way. One that comes while no pad lies there (a machine that waits
+   for a pedal) has only just stopped when it is first looked at and does
+   not show whole yet: so nothing is taken from here that is still moving
+   along or still coming in at the side of the picture, and — while no pad
+   is on its way — nothing that has not stood for a moment. Should a box
+   taken from here show well on both sides of the pad after all, it is
+   handed to the usual way.
 
 8. Where pads are counted at the machine, the box being packed is the one
-   the pad comes out into: a box standing beside the pad's path (waiting,
-   put aside) is not a box at the station.
+   the pad comes out into: a box standing beside the pad's path (the next
+   one queueing up, one put aside) is not a box at the station — and not a
+   part of the one being packed either: what stood beside the pad's path
+   before that box came, or came to stand there once it was made sure of,
+   is kept out of its outline.
 """
 
 from __future__ import annotations
@@ -190,6 +201,10 @@ _UNDER_OPEN_S = 0.1         # the stretch bare this long before the spot is
 _UNDER_CLOSE_S = 1.0        # ... and the spot is looked at this long into the
                            # next pad coming out: until it has got there,
                            # what stood still before it came is not that pad
+_UNDER_SURE_S = 0.3        # ... and, while no pad is on its way yet, standing
+                           # where it was first seen for this long: a big
+                           # box that has only just stopped does not show
+                           # whole at once
 _UNDER_PLAIN_S = 2.5       # a box that shows beside the pad as well is found
                            # the usual way within a second; only one still
                            # not taken after this long is taken from here
@@ -208,6 +223,7 @@ _UNDER_BAND = 1.2          # the pad's path is this wide (1 = the stretch):
 _UNDER_PASS = 0.4          # something box-like beside the pad, this much of
                            # the box's own size and on the move ...
 _UNDER_PASS_S = 0.08       # ... for this long = a box sliding in or out
+_UNDER_GAP_S = 0.2         # ... (not seen for this long: it is over)
 _UNDER_NEAR = 16           # (pixels of the reduced picture) ... and seen this
                            # close to the pad's path only in part: it came
                            # out from under the pad, or went in under it
@@ -308,8 +324,8 @@ def pad_target(zone: List[float], outlet: List[float],
     """Where the box is, seen from the stretch of paper between machine and
     box (a point, as fractions of the picture): the pad runs towards it.
 
-    - What the setup measured — the middle of its box (station.outlet_toward)
-      — if it was saved.
+    - What the setup measured (station.outlet_toward) if it was saved: a
+      point straight on from the stretch, on the side its box stood.
     - Else, where the zone is everything on the box side of the machine, it
       ends at the machine's end of the stretch: the box is on the other
       side, straight on from the stretch. (The middle of such a zone is the
@@ -577,6 +593,7 @@ class _Session:
     cov_bbox: Rect = (0, 0, 0, 0)           # ... with this outline
     move_since: Optional[float] = None      # the box itself on the move since
     settle_since: Optional[float] = None    # ... a little, and still again since
+    settle_cov: float = 1.0                 # ... covering this much of its spot then
     # A box under the pad (see the module text, 7): it only shows while the
     # pad is pulled away.
     hidden: bool = False
@@ -585,6 +602,8 @@ class _Session:
     gone_since: Optional[float] = None      # its spot shows rollers since
     resee: Optional[Tuple[float, Rect]] = None   # it shows a different outline since
     cover_since: Optional[float] = None     # hands over it (the pad away) since
+    waited: bool = False                    # the usual way had its time to find it
+    plain_since: Optional[float] = None     # it shows well on both sides of the pad since
     photo_after: float = -1e9        # when its last pad was taken
 
 
@@ -668,6 +687,7 @@ class StationMonitor:
         self.lane_mask: Optional[np.ndarray] = None
         self.path_mask: Optional[np.ndarray] = None
         self._small_px = _UNDER_MIN_FRAC * self.ww * self.wh
+        self._band_side = 0.0
         self._band_half = 0.0
         self._path_c = 0.0
         self._upright = True
@@ -684,6 +704,13 @@ class StationMonitor:
             stretch[oy:oy + oh, ox:ox + ow] = True
             self.band_mask = band
             self.lane_mask = lane
+            # (what the path shows on ONE side of a pad lying in it: the
+            # strip between the pad and the edge of the path, see _accept)
+            pad = np.zeros((self.wh, self.ww), bool)
+            px_, py_, pw_, ph_ = outlet_lane(cfg.outlet_zone, self.ww, self.wh, toward,
+                                             share=1.0)
+            pad[max(0, py_):py_ + ph_, max(0, px_):px_ + pw_] = True
+            self._band_side = 0.5 * np.count_nonzero(band & ~pad & self.zone_mask)
             self.spot_mask = (self.zone_mask | (lane & self.roi_mask)) & ~stretch
             self.side_mask = self.zone_mask & ~band & ~stretch
             # how far a point is from the middle of the pad's path
@@ -777,7 +804,15 @@ class StationMonitor:
         # boxes under the pad
         self._brown: Optional[np.ndarray] = None    # cardboard-coloured, this frame
         self._u_card: Optional[np.ndarray] = None   # cardboard standing still at the spot
-        self._u_cand: Optional[Tuple[float, Rect, float]] = None   # (since, outline, last seen)
+        # (since, outline, last seen, outline at first sight)
+        self._u_cand: Optional[Tuple[float, Rect, float, Rect]] = None
+        # ... and the last look at it with nothing lying over it: (when, frame)
+        self._u_shot: Optional[Tuple[float, np.ndarray]] = None
+        self._u_empty_since: Optional[float] = None     # the spot seen empty since
+        # a box taken for one under the pad that turned out to stand in
+        # plain view: (since when it stood there, when it was handed over,
+        # its outline)
+        self._handover: Optional[Tuple[float, float, Rect]] = None
         self._cardlike: Optional[np.ndarray] = None  # ... and not the empty spot
         # something box-like moving beside the pad, for every frame of the
         # run going on: (t, how far from the pad's path on average, how big,
@@ -1038,6 +1073,10 @@ class StationMonitor:
         self.sessions.remove(s)
         if self.photos:
             self._photo_not_its_pad(s)
+        # (What was seen before this one left — a box sliding in under the
+        # pad, one waited for — was not the next box.)
+        self._last_end_t = max(self._last_end_t, s.last_present_t)
+        self._u_cand = self._u_glimpse = self._u_wait = self._u_shot = None
         was = np.zeros((self.wh, self.ww), bool)
         x, y, w, h = s.bbox
         was[y:y + h, x:x + w] = s.fp
@@ -1061,7 +1100,9 @@ class StationMonitor:
                     n += 1
             s.pads = n * cfg.pieces_per_visit
         dur = max(0.0, s.last_present_t - s.start_t)
-        need = (min(cfg.min_pack_seconds, _UNDER_MIN_PACK_S) if s.hidden
+        # (a box found under the pad and packed with a pad may be quick; one
+        # that got no pad at all must have stood there like any other)
+        need = (min(cfg.min_pack_seconds, _UNDER_MIN_PACK_S) if s.hidden and s.pads > 0
                 else cfg.min_pack_seconds)
         if dur < need:
             log.info("Not counted: something stood at the spot only %.1f s "
@@ -1189,7 +1230,9 @@ class StationMonitor:
                 self._side_in = arrival
         elif self._side_run:
             self._side_gap += 1
-            if self._side_gap > 2:               # (a frame or two may fail the test)
+            # (a frame or two may fail the test — or a few more at the
+            # camera's full frame rate: the same time)
+            if self._side_gap > 2 and tr - self._side_run[-1][0] >= _UNDER_GAP_S - 1e-6:
                 self._side_run, self._side_t0 = [], None
 
     def _without_arms(self, piece: np.ndarray) -> Optional[np.ndarray]:
@@ -1209,8 +1252,9 @@ class StationMonitor:
         BOX sliding under the pad or out from under it: (it ended coming
         towards the pad, its biggest size) — else None. Such a run
         - goes on for a moment (two frames at the very least),
-        - was at the outer end of the view on its way — where a box comes
-          from and goes to — and
+        - was at the outer end of the view on its way, showing only in part
+          there — where a box comes into the picture and goes out of it —
+          and
         - was right at the pad's path showing only in part: coming out from
           under the pad, or going in under it.
         A pad being bunched up beside the box, an arm, a box waiting beside
@@ -1219,9 +1263,11 @@ class StationMonitor:
         run = self._side_run
         if len(run) < 2 or run[-1][0] - run[0][0] < _UNDER_PASS_S - 1e-6:
             return None
-        if not any(r[3] for r in run):
-            return None
         top = max(r[2] for r in run)
+        # (a pad bunched up beside the box may touch the outer end of the
+        # view too — whole, not cut off by it)
+        if not any(r[3] and r[2] <= 0.8 * top for r in run):
+            return None
         if not any(r[4] and r[2] <= 0.8 * top for r in run):
             return None
         # Which way it went is judged on how the run ended: where one box is
@@ -1326,10 +1372,23 @@ class StationMonitor:
         stands beside the pad's path does not count: it is not the box being
         packed, and never becomes one where it stands."""
         for c in self.candidates:
-            if c.label == -1 or (checked and tr < c.rejected_until):
+            if c.label == -1 or (checked and (tr < c.rejected_until
+                                              or c.area < self.min_area)):
                 continue
             x, y, w, h = c.bbox
             if self.band_mask[y:y + h, x:x + w].any():
+                return True
+        return False
+
+    @staticmethod
+    def _moved_on(was: Rect, now: Rect) -> bool:
+        """The outline has moved along since it was first seen: both its
+        edges went the same way. (Growing — more of a box showing as pad and
+        hands get out of the way — or one edge hidden by a hand is not
+        moving.)"""
+        for a0, a1, b0, b1 in ((was[0], was[0] + was[2], now[0], now[0] + now[2]),
+                               (was[1], was[1] + was[3], now[1], now[1] + now[3])):
+            if (b0 > a0 + 2 and b1 > a1 + 2) or (b0 < a0 - 2 and b1 < a1 - 2):
                 return True
         return False
 
@@ -1341,6 +1400,23 @@ class StationMonitor:
         found = part = None
         if self._u_wait is not None and tr - self._u_wait[0] > 120.0:
             self._u_wait = None
+        if self._handover is not None and tr - self._handover[1] > _UNDER_PLAIN_S + 1.0:
+            self._handover = None
+        # The spot seen empty for a moment (no pad lying there, and nothing
+        # cardboard- or paper-coloured in the pad's path, still or moving —
+        # hands putting a pad into a small box hide the box, but not the
+        # pad): whatever was waited for, or seen sliding in under the pad,
+        # has gone again.
+        if (card is None or coming or self.candidates
+                or np.count_nonzero(self._brown & self.spot_mask & self.band_mask)
+                >= _UNDER_GLIMPSE * self._small_px):
+            self._u_empty_since = None
+        elif self._u_empty_since is None:
+            self._u_empty_since = tr
+        elif tr - self._u_empty_since >= 0.5:
+            self._u_wait = None
+            if self._side_in is not None and self._side_in[1] < self._u_empty_since:
+                self._side_in = None
         if card is not None:
             if not coming and tr - self._u_bare_t < _UNDER_OPEN_S - 1e-6:
                 return                               # the pad's tail is still passing
@@ -1372,20 +1448,29 @@ class StationMonitor:
                     and self._slid_in(tr, self._small_px, g[2]) is not None):
                 self._start_hidden(tr, g[2], g[3], max(g[4], tr - 0.5), "glimpsed")
             elif card is None:
-                self._u_cand = self._u_glimpse = None
+                self._u_cand = self._u_glimpse = self._u_shot = None
             return
         if found is None:
             if self._u_cand is not None and tr - self._u_cand[2] > 0.3:
-                self._u_cand = None
+                self._u_cand = self._u_shot = None
             return
         bbox, comp, area = found
         # ... the same outline for a moment: while the pad and the hands get
-        # out of the way, more and more of the box shows.
-        if self._u_cand is None or rect_iou(bbox, self._u_cand[1]) < 0.7:
-            self._u_cand = (tr, bbox, tr)
+        # out of the way, more and more of the box shows. (Not one that
+        # moves along: a box still sliding, its flat inside looking still.)
+        cand = self._u_cand
+        if (cand is None or rect_iou(bbox, cand[1]) < 0.7
+                or self._moved_on(cand[3], bbox)):
+            self._u_cand = (tr, bbox, tr, bbox)
+            self._u_shot = None
             return
-        first = self._u_cand[0]
-        self._u_cand = (first, bbox, tr)
+        first = cand[0]
+        self._u_cand = (first, bbox, tr, cand[3])
+        # (Its picture meanwhile: until it is made sure of, the next pad may
+        # be back over it — and this was the last look at the open box.)
+        if (self.photos and self._photo_open and self._frame is not None
+                and self._view_clear(bbox)):
+            self._u_shot = (tr, self._frame)
         if tr - first < _UNDER_SEE_S - 1e-6:
             return
         # A box that shows well beside the pad is found the usual way, within
@@ -1395,12 +1480,20 @@ class StationMonitor:
         # was first seen uncovered (it is taken for too big, or for an arm)
         # is it taken from here — at a later pad if need be: one uncovering
         # is over sooner than that.
+        # (A box cut off by the outer end of the view, where boxes come in,
+        # may still be coming in: what shows of it so far says nothing.)
         beside = int(np.count_nonzero(comp & self.zone_mask & ~self.band_mask))
-        if beside >= self.min_area:
+        waited = False
+        if beside >= self.min_area or bool(np.any(comp & self.edge_mask)):
             if self._u_wait is None or rect_iou(bbox, self._u_wait[1]) < 0.5:
                 self._u_wait = (first, bbox)
             if tr - self._u_wait[0] < _UNDER_PLAIN_S - 1e-6:
                 return
+            waited = True
+        elif not coming and tr - first < _UNDER_SURE_S - 1e-6:
+            # No pad on its way yet, so there is no hurry: a big box that
+            # has only just stopped shows more of itself in a moment.
+            return
         if (self._u_whole_t < self._u_bare_t
                 and self._slid_in(tr, float(area), bbox) is None):
             # Paper still lies on the far part of the stretch, and no box was
@@ -1410,23 +1503,35 @@ class StationMonitor:
             return
         # (it stood there before the pad was pulled — unless the stretch has
         # been bare for long: then it came about when it was first seen)
-        self._start_hidden(tr, bbox, comp, max(self._u_bare_t, first - 0.5), "seen")
+        # ... and something was over it for a while after the pad's tail had
+        # gone, before it showed like this: hands, putting that pad in.
+        self._start_hidden(tr, bbox, comp, max(self._u_bare_t, first - 0.5), "seen",
+                           waited, self._u_shot)
 
     def _start_hidden(self, tr: float, bbox: Rect, comp: np.ndarray, since: float,
-                      how: str) -> None:
+                      how: str, waited: bool = False,
+                      shot: Optional[Tuple[float, np.ndarray]] = None) -> None:
         """A box stands under the pad. It came when something box-like was
         last seen sliding in beside the pad; if that was not seen, as the pad
         was pulled."""
-        self._u_cand = self._u_glimpse = self._u_wait = None
+        self._u_cand = self._u_glimpse = self._u_wait = self._u_shot = None
         came = self._slid_in(tr, float(np.count_nonzero(comp)), bbox)
         start = since if came is None else min(since, came)
+        if self._handover is not None:
+            # (the box that was left to the usual way a moment ago, and not
+            # taken by it: it stood there since it was first found)
+            if rect_iou(bbox, self._handover[2]) > 0.0:
+                start = min(start, self._handover[0])
+            self._handover = None
         box = _Session(sid=self._next_sid, start_t=start, last_present_t=tr,
-                       hidden=True, born_t=tr, seen_t=tr)
+                       hidden=True, born_t=tr, seen_t=tr, waited=waited)
         self._next_sid += 1
         x, y, w, h = bbox
         self._set_geometry(box, bbox, comp[y:y + h, x:x + w])
         box.cov = 1.0
         box.photo_after = since          # (the pad that uncovered it goes in now)
+        if shot is not None and shot[0] >= since + _PHOTO_PAD_IN_S - 1e-6:
+            box.shot_leave = shot        # (seen with nothing lying over it since)
         self.sessions.append(box)
         self._side_run, self._side_t0 = [], None
         log.info("Box under the pad, %s as the pad was pulled out (%.0f%% of the view)",
@@ -1461,7 +1566,29 @@ class StationMonitor:
                 s.seen_t = s.last_present_t = tr
                 s.gone_since = None
                 bbox, comp, _ = found
+                # A box that shows well on both sides of the pad's path is
+                # in plain view after all (it had only just stopped when it
+                # was taken for one under the pad, and did not show whole):
+                # it is left to the usual way, which follows it better.
+                if not s.waited and self._shows_plain(comp):
+                    if s.plain_since is None:
+                        s.plain_since = tr
+                    elif tr - s.plain_since >= _UNDER_SURE_S - 1e-6:
+                        log.info("Box %d shows well beside the pad after all: "
+                                 "left to the usual way", s.sid)
+                        self.sessions.remove(s)
+                        self._u_cand = self._u_glimpse = self._u_shot = None
+                        self._u_wait = (tr, bbox)
+                        self._handover = (s.start_t, tr, bbox)
+                        return None
+                else:
+                    s.plain_since = None
                 if rect_iou(bbox, s.bbox) >= 0.8:
+                    s.resee = None
+                elif (self._o_paper_now
+                      and bbox[2] * bbox[3] < 0.8 * s.bbox[2] * s.bbox[3]):
+                    # (less of it showing while the next pad comes over it
+                    # is the pad hiding it, not its outline)
                     s.resee = None
                 elif s.resee is None or rect_iou(bbox, s.resee[1]) < 0.7:
                     s.resee = (tr, bbox)
@@ -1494,12 +1621,13 @@ class StationMonitor:
             s.gone_since = s.resee = None
         # (The pad away, and not the box showing but something over it —
         # hands, and the pad they put in: the pictures so far no longer show
-        # the box as it is. Not while paper shows at the machine again:
-        # what comes over the box then is the next pad.)
-        if not (looked and not seen and covered and not self._o_paper_now):
+        # the box as it is. Not if it begins while paper shows at the
+        # machine again: what comes over the box then is the next pad.)
+        if not (looked and not seen and covered):
             s.cover_since = None
         elif s.cover_since is None:
-            s.cover_since = tr
+            if not self._o_paper_now:        # (it does not begin with the next pad)
+                s.cover_since = tr
         elif self.photos and tr - s.cover_since >= _PHOTO_REACH_S - 1e-6:
             self._photo_outdate(s, tr, "from before the last reach into the box")
         if not seen:
@@ -1522,6 +1650,17 @@ class StationMonitor:
                 s.calm_since = None
                 s.stirs.clear()
         return None
+
+    def _shows_plain(self, comp: np.ndarray) -> bool:
+        """This much of a box shows beside the pad's path, on both sides of
+        it, that the usual way can find and follow it."""
+        beside = comp & self.zone_mask & ~self.band_mask
+        if np.count_nonzero(beside) < self.min_area:
+            return False
+        ys, xs = np.nonzero(beside)
+        across = xs if self._upright else ys
+        one = int(np.count_nonzero(across < self._path_c))
+        return min(one, across.size - one) >= 0.25 * self.min_area
 
     def _like_around(self, s: _Session) -> bool:
         """The spot of this box looks like the rollers around it: it is
@@ -1548,16 +1687,15 @@ class StationMonitor:
 
     # -- the picture of the box -------------------------------------------------
 
-    def _view_clear(self, s: Optional[_Session] = None) -> bool:
-        """No pad lies from the machine over the box right now (it would hide
-        part of the box). Only known where pads are counted at the machine.
-        The stretch must be bare from end to end — unless this box itself
-        stands on the far part of it."""
+    def _view_clear(self, bbox: Rect) -> bool:
+        """No pad lies from the machine over the box (with this outline)
+        right now: it would hide part of the box. Only known where pads are
+        counted at the machine. The stretch must be bare from end to end —
+        unless this box itself stands on the far part of it."""
         if not (self.pad_mode == "outlet" and self.cfg.count_pads
                 and not self._o_present and not self._o_paper_now):
             return False
-        return (self._o_whole_bare
-                or (s is not None and rect_iou(s.bbox, self.outlet) > 0.0))
+        return self._o_whole_bare or rect_iou(bbox, self.outlet) > 0.0
 
     def _photo_step(self, s: _Session, tr: float, motion: np.ndarray) -> None:
         """Keep the pictures of this box up to date (see the module text, 6).
@@ -1577,7 +1715,7 @@ class StationMonitor:
         moving = motion[y:y + h, x:x + w]
         stir = int(np.count_nonzero(moving))
         s.stirs.append(stir)
-        clear = self._view_clear(s)
+        clear = self._view_clear(s.bbox)
         if not s.shot_ring or tr - s.shot_ring[-1][0] >= _PHOTO_RING_S - 1e-6:
             s.shot_ring.append((tr, stir, s.cov, frame, clear))
         if clear or (s.sliding_since is not None
@@ -1598,12 +1736,15 @@ class StationMonitor:
             s.move_since = None
         elif s.move_since is None:
             s.move_since = tr
-        # ... unless it was only shoved a little and stands again (most of
-        # its spot still covered, nothing moving): that is its place now.
-        if s.move_since is None or s.cov < _PHOTO_IN_PLACE or stir >= self._calm_px:
+        # ... unless it was only shoved a little and stands again: most of
+        # its spot still covered, and no less of it for a while. That is
+        # its place now. (Judged on the coverage holding, not on nothing
+        # moving: hands and pads go on over a box that stands; a box that
+        # is leaving keeps uncovering its spot.)
+        if s.move_since is None or s.cov < _PHOTO_IN_PLACE:
             s.settle_since = None
-        elif s.settle_since is None:
-            s.settle_since = tr
+        elif s.settle_since is None or s.cov < s.settle_cov - 0.02:
+            s.settle_since, s.settle_cov = tr, s.cov
         elif tr - s.settle_since >= _PHOTO_SETTLE_S - 1e-6:
             s.cov_top, s.move_since, s.settle_since = s.cov, None, None
         in_place = s.cov >= _PHOTO_IN_PLACE and s.move_since is None
@@ -1671,7 +1812,12 @@ class StationMonitor:
                 if s.shot_open is None or tr - s.shot_open[0] >= _PHOTO_EVERY_S - 1e-6:
                     s.shot_open = (tr, frame)
                 s.shot_leave, s.open_stale = None, False
-        elif s.shot_rest is None or tr - s.shot_rest[0] >= _PHOTO_EVERY_S - 1e-6:
+        elif s.shot_rest is None or (not s.hidden
+                                     and tr - s.shot_rest[0] >= _PHOTO_EVERY_S - 1e-6):
+            # (Of a box under the pad the first one after each pad is kept:
+            # under the lying pad it looks the same in all of them, and the
+            # first is the one furthest from its leaving — which is not seen
+            # until it shows beside the pad.)
             s.shot_rest = (tr, frame)
 
     def _photo_outdate(self, s: _Session, tr: float, why: str,
@@ -1790,7 +1936,10 @@ class StationMonitor:
             # (in place: before the box itself began to move)
             top = max(r[2] for r in ring)
             ring = [r for r in ring if r[2] >= top - _LEAVE_DROP]
-            for after in (s.photo_after + _PHOTO_PAD_IN_S, s.photo_after):
+            afters = [s.photo_after + _PHOTO_PAD_IN_S, s.photo_after]
+            if old is not None and old[4] > s.photo_after:
+                afters.insert(0, old[4])     # (from when hands went to work in it)
+            for after in afters:
                 # ... and of those the last few: the later, the further in
                 # the pad is.
                 last = [r for r in ring if r[0] >= after][-5:]
@@ -2349,6 +2498,29 @@ class StationMonitor:
         out[y0:y1, x0:x1] |= closed & fg[y0:y1, x0:x1]
         return out
 
+    def _path_pieces(self, pieces: List[Tuple[np.ndarray, int]]
+                     ) -> List[Tuple[np.ndarray, int]]:
+        """Of the still, box-like blobs at the station, those that make up
+        the box the pad comes out into: the ones in the pad's path, and what
+        came along with them (the far part of a box an arm lies across).
+        What stood beside the pad's path before that box came, or came to
+        stand there later, is another box: waiting its turn, or put aside.
+        With nothing in the pad's path all are kept — and turned away
+        together (_accept, 0)."""
+        if self.band_mask is None:
+            return pieces
+        path = [p for p in pieces if np.count_nonzero(p[0] & self.band_mask) >= 30]
+        if not path or len(path) == len(pieces):
+            return pieces
+        came = float(np.median(np.concatenate([self.fg_since[m] for m, _ in path])))
+        kept = []
+        for piece in pieces:
+            if any(piece is p for p in path):
+                kept.append(piece)
+            elif abs(float(np.median(self.fg_since[piece[0]])) - came) <= _ARRIVE_S:
+                kept.append(piece)
+        return kept
+
     def _box_pieces(self, stable: np.ndarray, protect: np.ndarray
                     ) -> List[Tuple[np.ndarray, int]]:
         """The still, box-like blobs in the packing zone: [(mask, area)].
@@ -2414,7 +2586,9 @@ class StationMonitor:
             # The spot packs one box at a time, so everything box-like that
             # stands still in it is ONE box: an arm across the box, or the
             # paper hanging into it, often cuts it into pieces that would
-            # each be too small.
+            # each be too small. (Not a box that waits beside the pad's
+            # path, or was put aside there.)
+            pieces = self._path_pieces(pieces)
             total = sum(a for _, a in pieces)
             if total > self.max_area:
                 why = (f"too big to be a box ({100 * total / self.roi_area:.0f}% of the "
@@ -2534,8 +2708,18 @@ class StationMonitor:
                 if owner is not None:
                     # ... a piece of the box was there since the box came (it
                     # was only hidden). What appeared later — the next pad
-                    # hanging out of the machine — is not.
+                    # hanging out of the machine — is not. Nor is what stood
+                    # there before the box came, or what came to stand
+                    # BESIDE the pad's path where the rollers still showed
+                    # when the box was made sure of: another box, waiting
+                    # its turn. (The other half of a box that slides in
+                    # slowly comes late too — in the pad's path, across the
+                    # lane from the half that was taken as the box.)
                     part = comp & (self.fg_since <= owner.start_t + 2 * _ARRIVE_S)
+                    if self.band_mask is not None:
+                        part &= self.fg_since >= owner.start_t - _ARRIVE_S
+                        if np.count_nonzero(comp & self.band_mask) < 30:
+                            part &= self.fg_since <= owner.born_t
                     if (not owner.hidden
                             and np.count_nonzero(part) >= 0.5 * np.count_nonzero(comp)):
                         self._grow_footprint(owner, part)
@@ -2667,9 +2851,17 @@ class StationMonitor:
         # 0. Where pads are counted at the machine, the box being packed is
         #    the one the pad comes out into. A box standing beside the pad's
         #    path is waiting its turn, or was put aside there.
-        if (self.band_mask is not None
-                and np.count_nonzero(comp & self.band_mask) < max(30.0, 0.03 * area)):
-            return False, "it stands beside the pad's path, not where a box is packed"
+        #    (Of a box as wide as the picture not much more shows in the
+        #    pad's path than of a small one: the share is of a box of usual
+        #    size at most. And no more than a third of what shows of the
+        #    path on one side of the pad: the pad may come out into one END
+        #    of the box, and where little of the path is in view, little of
+        #    the box can show in it.)
+        if self.band_mask is not None:
+            need = max(30.0, min(0.03 * min(area, 3 * self.min_area),
+                                 self._band_side / 3.0))
+            if np.count_nonzero(comp & self.band_mask) < need:
+                return False, "it stands beside the pad's path, not where a box is packed"
         # 1. An arm meets the picture edge with a narrow wrist or forearm.
         #    (Arms across a box were already cut off the pieces; this catches
         #    what is left when the whole thing is one.)
@@ -2736,7 +2928,15 @@ class StationMonitor:
         # and be counted.)
         if self._left is not None and np.count_nonzero(comp & self._left[1]) > 0:
             start = max(start, min(self._left[0], tr))
-        s = _Session(sid=self._next_sid, start_t=start, last_present_t=tr)
+        # (taken for a box under the pad at first, then seen to stand in
+        # plain view: it stood there since then)
+        if self._handover is not None:
+            hx, hy, hw, hh = self._handover[2]
+            if comp[hy:hy + hh, hx:hx + hw].any():
+                start = min(start, self._handover[0])
+            self._handover = None
+        self._u_cand = self._u_glimpse = self._u_wait = self._u_shot = None
+        s = _Session(sid=self._next_sid, start_t=start, last_present_t=tr, born_t=tr)
         self._next_sid += 1
         self._set_geometry(s, (x, y, w, h), comp[y:y + h, x:x + w])
         self._take_ref(s, gray, tr)

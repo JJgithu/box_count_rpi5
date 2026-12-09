@@ -241,8 +241,9 @@ class StationConfig:
     # for the box.
     outlet_zone: List[float] = field(default_factory=list)
     # Where the box stands, seen from that stretch: [x, y] fractions of the
-    # picture (the middle of the setup's box). The pad runs from the machine
-    # towards it. [] = not measured: then it is worked out from the zone.
+    # picture — a point straight on from the stretch, on the side of the box
+    # (not the middle of the box). The pad runs from the machine towards it.
+    # [] = not measured: then it is worked out from the zone.
     outlet_toward: List[float] = field(default_factory=list)
     # Share of the outlet zone that must look different once the new pad
     # hangs still, to count as one pad taken.

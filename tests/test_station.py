@@ -387,6 +387,23 @@ def test_boxes_sliding_slowly_are_counted_once_each(tmp_path):
     check(run_station(video, cfg), truth)
 
 
+def test_a_box_that_takes_five_seconds_to_slide_in_is_one_box(tmp_path, caplog):
+    """Sliding in that slowly, the half of the box that comes first stands
+    "still" and is taken as the box before the other half, across the pad's
+    lane, has stopped. That half comes late — and is part of the box all
+    the same (it is one piece with it, the lane between them left to the
+    paper): or the box would seem to leave early, and what is left of it
+    would be found as another box with no pads."""
+    import logging
+    video, truth, cfg = real_station(
+        tmp_path, setup_box={}, seed=212, pads_per_box=(3, 2, 2), boxes=[BIG] * 3,
+        slide_s=5.0, box_gap_s=0.5)
+    with caplog.at_level(logging.INFO, logger="boxcounter.station"):
+        events = run_station(video, cfg)
+    check(events, truth)
+    assert how_found(caplog) == "uuu"
+
+
 def test_a_box_beside_the_pads_path_is_not_the_box_being_packed(tmp_path):
     """Where pads are counted at the machine, the box being packed is the
     one the pad comes out into. A box standing beside it — waiting, or put
@@ -401,6 +418,124 @@ def test_a_box_beside_the_pads_path_is_not_the_box_being_packed(tmp_path):
     assert not ok and "beside the pad's path" in why
     # (per reach, the pad's path is not known: no such rule)
     assert StationMonitor(StationConfig(), [0.0, 0.0, 1.0, 1.0], (480, 640)).band_mask is None
+
+
+@pytest.mark.parametrize("deep", [50, 100, 123])
+def test_a_box_with_the_pad_at_one_end_where_little_of_the_pads_path_is_in_view(deep):
+    """The pad comes out into one END of a wide box, and the camera sees only
+    a short piece of the pad's path beyond the stretch: all that shows of
+    the box in that path is a narrow strip on one side of the pad. It is
+    the box the pad comes out into all the same — also a box that stands
+    closer to the machine than the box of the setup did."""
+    rollers, machine, card = (120, 122, 118), (70, 50, 40), (60, 100, 130)
+    pads = ((98, 133, 140), (124, 159, 167))
+    cfg = StationConfig()
+    cfg.zone, cfg.min_box_frac, cfg.max_box_frac = [0.0, 0.0, 1.0, 0.746], 0.06, 0.98
+    cfg.outlet_zone, cfg.outlet_toward = [0.688, 0.229, 0.222, 0.517], [0.799, 0.106]
+    mon = StationMonitor(cfg, [0.0, 0.0, 1.0, 1.0], (240, 320))
+    assert int(mon.band_mask.any(axis=1).sum()) < 60, "little of the path in view"
+    pulls = (7.0, 16.0)
+
+    def picture(t):
+        img = np.empty((240, 320, 3), np.uint8)
+        img[:], img[176:] = rollers, machine
+        if 5.0 <= t < 11.0 or 14.0 <= t < 20.0:
+            img[0:deep, 20:300] = card
+        if not any(p <= t < p + 0.5 for p in pulls):     # (bare for half a second)
+            img[0:179, 220:290] = pads[sum(1 for p in pulls if t >= p) % 2]
+        return img
+
+    events = []
+    for i in range(1, 26 * 15 + 1):
+        events += mon.update(picture(i / 15.0), i / 15.0)
+    assert [(e.pieces, round(e.pack_seconds)) for e in events] == [(1, 6), (1, 6)], mon.note
+
+
+def how_found(caplog):
+    """How each box of the run was found, from the log: "u" the usual way
+    (it shows beside the pad), "h" under the pad."""
+    how = ""
+    for message in caplog.messages:
+        if message.startswith("Box at the station"):
+            how += "u"
+        elif message.startswith("Box under the pad"):
+            how += "h"
+    return how
+
+
+@pytest.mark.parametrize("kw,found", [
+    (dict(seed=71, pads_per_box=(2, 1), emerge_delay_s=6.0, emerge_s=1.0), "uu"),
+    (dict(seed=73, pads_per_box=(2, 1), emerge_delay_s=6.0, slide_s=2.0), "uu"),
+    (dict(seed=76, pads_per_box=(2, 1, 2), emerge_delay_s=6.0, pad_width=PAD,
+          boxes=[BIG, (150, 96, 150), BIG]), "uhu"),
+], ids=["slow-machine", "sliding-in-slowly", "big-and-small"])
+def test_boxes_that_come_while_no_pad_lies_between_machine_and_box(tmp_path, caplog, kw,
+                                                                   found):
+    """A machine that pushes out the next pad only after a while (or when a
+    pedal is pressed): the box comes to stand on bare rollers, in plain
+    view. A big one has only just stopped when it is looked at, and does not
+    show whole yet — it must still be found the usual way, not taken for a
+    box under the pad (which is followed far less well). A small one is
+    found from there all the same."""
+    import logging
+    video, truth, cfg = real_station(tmp_path, setup_box={}, **kw)
+    with caplog.at_level(logging.INFO, logger="boxcounter.station"):
+        events = run_station(video, cfg)
+    check(events, truth)
+    assert how_found(caplog) == found
+
+
+def test_what_moves_along_is_not_standing_under_the_pad():
+    moved = StationMonitor._moved_on
+    was = (100, 50, 60, 40)
+    assert not moved(was, (100, 50, 60, 40))
+    assert not moved(was, (96, 48, 68, 44)), "growing: more of it shows"
+    assert not moved(was, (110, 50, 50, 40)), "one edge hidden by a hand"
+    assert moved(was, (104, 50, 60, 40)), "sliding along the rollers"
+    assert moved(was, (100, 45, 60, 40))
+
+
+def test_a_big_box_taken_for_one_under_the_pad_is_handed_to_the_usual_way(tmp_path, caplog,
+                                                                         monkeypatch):
+    """Should a big box be taken for a box under the pad all the same (here:
+    the care taken against that is switched off), it shows well on both
+    sides of the pad the next moment: it is handed to the usual way, with
+    the time it has stood there."""
+    import logging
+    from boxcounter import station
+    monkeypatch.setattr(station, "_UNDER_SURE_S", 0.0)
+    monkeypatch.setattr(StationMonitor, "_moved_on", staticmethod(lambda was, now: False))
+    video, truth, cfg = real_station(tmp_path, setup_box={}, seed=71, pads_per_box=(2, 1),
+                                     emerge_delay_s=6.0, emerge_s=1.0, fps=30)
+    with caplog.at_level(logging.INFO, logger="boxcounter.station"):
+        events = run_station(video, cfg)
+    assert any("left to the usual way" in m for m in caplog.messages), how_found(caplog)
+    check(events, truth)
+    assert how_found(caplog).endswith("u")
+
+
+@pytest.mark.parametrize("kw", [
+    dict(seed=91, pads_per_box=(2, 1, 2), queue=True),
+    dict(seed=97, pads_per_box=(2, 2), bystander=(0, 150, 200, 10)),
+    dict(seed=99, pads_per_box=(2, 1), bystander=(0, 170, 300, -24)),
+    dict(seed=103, pads_per_box=(2, 1, 2), queue=True, pad_width=PAD,
+         boxes=[BIG, (150, 96, 150), BIG]),
+], ids=["the-next-box-queues-up", "a-box-put-aside", "a-bigger-one-put-aside",
+        "queue-of-big-and-small"])
+def test_a_box_waiting_beside_the_pads_path_is_left_alone(tmp_path, caplog, kw):
+    """The next box slides up behind the one being packed and waits there,
+    or a box stands beside the pad's path all along. It is not part of the
+    box being packed (which would then never be seen leaving), and it is
+    not counted where it stands: every box packed counts once, with its own
+    time."""
+    import logging
+    video, truth, cfg = real_station(tmp_path, setup_box={}, **kw)
+    with caplog.at_level(logging.INFO, logger="boxcounter.station"):
+        events = run_station(video, cfg)
+    # (a small box that waited beside the pad and was then moved under it
+    # is found at its first pad: its time starts there)
+    check(events, truth, time_tol=2.5 if "boxes" in kw else 1.5)
+    assert not any("outline extended" in m for m in caplog.messages)
 
 
 @pytest.mark.parametrize("kw", [
@@ -513,6 +648,222 @@ def test_setup_tool_keeps_the_settings_of_its_box_without_the_stretch(tmp_path, 
     res, updates, facts = station_setup.measure(empty, box, after, app)
     assert not facts["stretch"] and facts["why"] == "no paper"
     same_as_plain(updates)
+
+
+def setup_pictures(box, pad_dx=0, pad_width=180, next_pad=True, seed=3, pad_out=False,
+                   others=()):
+    """The three pictures of the setup, drawn with the simulator's parts:
+    the empty spot with the pad lying there, a box (x, width, height, top)
+    under that pad, and the box with the next pad (next_pad False: taken
+    before the machine pushed it out). pad_dx: the pad comes out that many
+    pixels right of the middle of the machine. pad_out: the pad is so long
+    that it runs out of the picture at the far edge. others: more boxes
+    (x, width, height, top) standing there in all three pictures."""
+    import make_real_station_video as sim
+    rng = np.random.default_rng(seed)
+    bg = sim._background(rng)
+
+    def pad(width, length, dx):
+        tex, mask = sim._hang_texture(width, length, rng)
+        return {"tex": tex, "mask": mask, "len": float(mask.shape[0]), "dx": float(dx),
+                "shear": 0.0, "pull": 0.0}
+
+    x, w, h, top = box
+    length = sim.OUTLET_Y + (30 if pad_out else -60)
+    first = pad(pad_width, length, pad_dx)
+    beside = [{"x": ox, "w": ow, "h": oh, "top": otop, "color": (84, 124, 152),
+               "contents": []} for ox, ow, oh, otop in others]
+    base = {"box": None, "hang": first, "hand": None, "carry": None, "body": None,
+            "others": beside}
+    stands = {"x": x, "color": (84, 124, 152), "contents": [], "n": 0, "parked": True,
+              "w": w, "h": h, "top": top}
+    later = pad(int(0.96 * pad_width), length - 30, pad_dx + 5) if next_pad else None
+    return tuple(sim._render(bg, st, w, h) for st in
+                 (base, dict(base, box=stands), dict(base, box=stands, hang=later)))
+
+
+def test_setup_tool_refuses_a_small_box_that_peeps_out_on_one_side_of_the_pad():
+    """A box under the pad that shows on one side only: the sliver is found
+    as "the box" and the whole pad lies over it. Its settings — a strip for
+    a zone, boxes from 2% of the picture — must not be saved either."""
+    import station_setup
+    empty, box, after = setup_pictures((230, 180, 150, 96), pad_width=160)
+    for third in (after, None):
+        res, updates, facts = station_setup.measure(empty, box, third, AppConfig())
+        assert res["found"] and res["area_frac"] < station_setup.SMALL_BOX
+        assert updates is None and facts["refused"] == "hardly shows", facts
+
+
+def test_setup_tool_with_a_box_wider_than_the_region_the_counter_looks_at():
+    """The setup is best done with a big box. Of one wider than the region
+    of interest, the part outside that region is cardboard "outside the
+    box's outline" as well: it must not be taken for the stretch of paper."""
+    import station_setup
+    app = AppConfig()
+    app.processing.roi = [0.05, 0.0, 0.9, 1.0]
+    empty, box, after = setup_pictures((0, 640, 330, -24), pad_width=168)
+    res, updates, facts = station_setup.measure(empty, box, after, app)
+    assert facts["stretch"], facts["why"]
+    zx, zy, zw, zh = updates["station.outlet_zone"]
+    assert 0.3 < zx and zx + zw < 0.8 and zy > 0.6, "the paper, in front of the machine"
+    assert updates["station.max_box_frac"] == 0.98
+
+
+def test_setup_tool_says_so_when_the_third_picture_was_taken_too_early():
+    """Step 3 before the machine has pushed out the next pad: no paper lies
+    on the stretch in that picture. That is not "the camera cannot see the
+    paper" (it did, in step 2) — the tool must ask for the step again."""
+    import station_setup
+    empty, box, after = setup_pictures((193, 318, 270, -24), next_pad=False)
+    res, updates, facts = station_setup.measure(empty, box, after, AppConfig())
+    assert not facts["stretch"] and facts["why"] == "check failed", facts
+    assert updates["station.outlet_zone"] == []
+    # (taken at the right moment, the same station is measured fine)
+    empty, box, after = setup_pictures((193, 318, 270, -24))
+    assert station_setup.measure(empty, box, after, AppConfig())[2]["stretch"]
+
+
+def test_setup_tool_knows_which_way_the_pad_runs_with_the_pad_at_one_end_of_the_box():
+    """A wide box cut off by the picture edge shows a shallow outline. With
+    the pad coming out into one end of it, the middle of that outline lies
+    more to the side of the stretch than ahead of it — and the pad does not
+    run sideways for that."""
+    import station_setup
+    empty, box, after = setup_pictures((40, 560, 224, -24), pad_dx=150, pad_width=150)
+    app = AppConfig()
+    res, updates, facts = station_setup.measure(empty, box, after, app)
+    assert facts["stretch"], facts["why"]
+    zx, zy, zw, zh = updates["station.outlet_zone"]
+    tx, ty = updates["station.outlet_toward"]
+    assert abs(tx - (zx + zw / 2)) < 0.01 and ty < zy, "straight on from the stretch"
+    assert updates["station.zone"] == pytest.approx([0.0, 0.0, 1.0, zy + zh], abs=0.005)
+    cfg = app.station
+    for key, value in updates.items():
+        if key.startswith("station."):
+            setattr(cfg, key.split(".", 1)[1], value)
+    mon = StationMonitor(cfg, [0.0, 0.0, 1.0, 1.0], (480, 640))
+    assert mon._upright
+    lane = np.nonzero(mon.lane_mask)
+    assert lane[0].max() < zy * 240 + 2 and abs(lane[1].mean() - (zx + zw / 2) * 320) < 4
+    # ... and the counter finds the box of the setup standing there
+    for i in range(1, 76):
+        mon.update(empty if i <= 30 else box, i / 15.0)
+    assert len(mon.sessions) == 1 and not mon.sessions[0].hidden, mon.note
+
+
+@pytest.mark.parametrize("other", [(527, 150, 146, 100), (527, 318, 270, -24),
+                                   (-3, 180, 146, 100)],
+                         ids=["a-smaller-one", "the-next-big-one", "on-the-other-side"])
+def test_setup_tool_with_another_box_standing_next_to_the_box_of_the_setup(other):
+    """Cardboard is paper-coloured. Another box standing right next to the
+    box of the setup — the next one of the queue — is the biggest paper-
+    coloured thing that touches its outline, and must not be taken for the
+    stretch of paper (pads would never count). The stretch is the piece the
+    pad goes on from towards the box, in the picture of the empty spot."""
+    import station_setup
+    big = (193, 318, 270, -24)
+    _, alone, facts = station_setup.measure(*setup_pictures(big), AppConfig())
+    assert facts["stretch"], facts["why"]
+    _, updates, beside = station_setup.measure(*setup_pictures(big, others=[other]),
+                                               AppConfig())
+    assert beside["stretch"], beside["why"]
+    for key in ("station.outlet_zone", "station.outlet_toward", "station.zone"):
+        assert updates[key] == pytest.approx(alone[key], abs=0.02), key
+    assert updates["station.min_box_frac"] == alone["station.min_box_frac"]
+    assert facts["goes_on"] and beside["goes_on"]
+
+
+@pytest.mark.parametrize("box,pad_dx,pad_width", [
+    ((40, 560, 224, -24), 150, 150), ((246, 318, 270, -24), 0, 180),
+    ((140, 318, 270, -24), 0, 180),
+], ids=["pad-at-one-end", "off-the-middle", "off-the-middle-the-other-way"])
+def test_setup_tool_with_the_box_off_the_middle_and_the_pad_running_out_of_the_picture(
+        box, pad_dx, pad_width):
+    """A pad that lies through the box and on out of the picture cuts the
+    box in two as the camera sees it. Off the middle, one of the two parts
+    is narrow — and still part of the box: or the pad would lie BESIDE "the
+    box", be taken whole for the stretch, and run sideways."""
+    import station_setup
+    empty, shown, after = setup_pictures(box, pad_dx=pad_dx, pad_width=pad_width,
+                                         pad_out=True)
+    res, updates, facts = station_setup.measure(empty, shown, after, AppConfig())
+    x, y, w, h = res["bbox"]
+    assert abs(2 * x - box[0]) <= 8 and abs(2 * (x + w) - (box[0] + box[1])) <= 8, \
+        "the whole box, both sides of the pad"
+    assert facts["stretch"], facts["why"]
+    zx, zy, zw, zh = updates["station.outlet_zone"]
+    tx, ty = updates["station.outlet_toward"]
+    assert zy > 0.4, "the stretch lies between the machine and the box"
+    assert abs(tx - (zx + zw / 2)) < 0.01 and ty < zy, "straight on from the stretch"
+    assert updates["station.zone"] == pytest.approx([0.0, 0.0, 1.0, zy + zh], abs=0.005)
+    assert facts["goes_on"]
+
+
+def test_setup_tool_refuses_a_small_box_also_where_only_a_strip_of_paper_shows_beside_it():
+    """A small box peeping out on one side of the pad, the pad overhanging
+    it on the other: what is paper-coloured outside its outline may be no
+    more than that thin strip of pad — too thin to be the stretch. It is
+    paper at a box that hardly shows all the same: nothing to save."""
+    import station_setup
+    roll, paper, card, machine = (120, 122, 118), (98, 133, 140), (60, 100, 130), (70, 50, 40)
+
+    def picture(with_box):
+        img = np.full((480, 640, 3), roll, np.uint8)
+        img[352:] = machine
+        if with_box:
+            img[0:247, 230:411] = card
+        img[20:359, 270:431] = paper
+        return img
+
+    res, updates, facts = station_setup.measure(picture(False), picture(True),
+                                                picture(True), AppConfig())
+    assert res["found"] and res["area_frac"] < station_setup.SMALL_BOX
+    assert facts["why"] == "no paper" and facts["out"] is not None, facts
+    assert updates is None and facts["refused"] == "hardly shows"
+
+
+def test_setup_tool_from_start_to_finish(tmp_path, monkeypatch, capsys):
+    """The tool itself, with the three pictures instead of a camera: what it
+    says and what it saves — also that it does not promise pads counted at
+    the machine, or boxes found under the pad, where the config has them
+    switched off."""
+    import station_setup
+    pictures = setup_pictures((193, 318, 270, -24))
+
+    class Camera:
+        def __init__(self, cfg, source):
+            self.taken = 0
+
+        def median(self, n, at_s=None):
+            self.taken += 1
+            return pictures[self.taken - 1]
+
+        def stop(self):
+            pass
+
+    monkeypatch.setattr(station_setup, "Grabber", Camera)
+    monkeypatch.chdir(tmp_path)
+    shipped = (ROOT / "config" / "config.yaml").read_text()
+    for name, text in (("on.yaml", shipped),
+                       ("off.yaml", set_values(shipped, {"station.count_pads": False})[0])):
+        path = tmp_path / name
+        path.write_text(set_values(text, {"output.data_dir": str(tmp_path / "data")})[0])
+        monkeypatch.setattr(sys, "argv", ["station_setup.py", "-c", str(path), "--yes",
+                                          "--outlet-at", "5"])
+        assert station_setup.main() == 0
+        out = capsys.readouterr().out
+        saved = load_config(path).station
+        assert saved.outlet_zone and saved.outlet_toward and saved.max_box_frac == 0.98
+        assert "paper found between the machine and the box" in out
+        assert "does not show the pad going on" not in out
+        if name == "on.yaml":
+            assert "pads will be counted at the machine" in out
+            assert "found each time the pad is" in out
+        else:
+            assert "pads are not counted: station.count_pads is off" in out
+            assert "is not counted" in out and "found each time the pad is" not in out
+    assert (tmp_path / "data" / "setup_result.jpg").exists()
+    assert list(tmp_path.glob("on.backup-*.yaml")), "the config before is kept"
 
 
 @pytest.mark.parametrize("zone,toward,side", [
@@ -796,10 +1147,19 @@ def test_a_box_shoved_a_little_is_photographed_where_it_stands(tmp_path):
         tr = i / FPS
         s.cov = 1.0 if tr < 5.0 else 0.93            # bumped at 5 s
         mon._frame = shade(i % 250)
-        mon._photo_step(s, tr, still)
+        # (packing goes on: something moves over the box most of the time)
+        mon._photo_step(s, tr, ~still if 5.0 <= tr < 18.0 and i % 8 else still)
         if 5.2 < tr < 5.8:
             assert s.move_since is not None, "on the move: no picture"
-    assert s.move_since is None and s.shot_rest[0] > 19.0
+        if 6.5 < tr < 18.0:
+            assert s.move_since is None, "it stands again, whatever goes on over it"
+    assert s.shot_rest[0] > 19.0
+    # ... but one that goes on uncovering its spot is leaving
+    for i in range(3 * FPS):
+        tr = 20.0 + i / FPS
+        s.cov = max(0.76, 0.93 - 0.05 * (tr - 20.0))
+        mon._photo_step(s, tr, still)
+    assert s.move_since is not None
 
 
 def test_hands_at_work_in_a_box_smaller_than_a_hand(tmp_path):
@@ -826,7 +1186,7 @@ def test_hands_at_work_in_a_box_smaller_than_a_hand(tmp_path):
             assert s.shot_open is not None, "open and untouched before the pad goes in"
     s.last_present_t = 5.0
     frame, note, when = mon._photo_pick(s)
-    assert when >= 3.0 and "lying over it" in note
+    assert 3.0 <= when < 3.8 and "lying over it" in note, "the first look under the next pad"
 
 
 def test_a_pad_pulled_over_the_spot_of_a_box_that_had_left_is_not_its_pad(tmp_path):
@@ -1011,9 +1371,11 @@ def test_setup_tool_finds_the_paper_between_machine_and_box(tmp_path):
 
     # The windows: both on the stretch, the comparison window at the machine's
     # end of it (the box is above, so the machine is below).
-    pz = updates["station.zone"]
-    zone, watch, strip = outlet_windows(out["zone"], ww, wh,
-                                        (pz[0] + pz[2] / 2, pz[1] + pz[3] / 2))
+    from boxcounter.station import pad_target
+    target = pad_target(updates["station.zone"], out["zone"],
+                        updates["station.outlet_toward"])
+    assert abs(target[0] - (zx + zw / 2)) < 0.01 and target[1] < zy, "straight on, towards the box"
+    zone, watch, strip = outlet_windows(out["zone"], ww, wh, target)
     for r in (watch, strip):
         assert zone[0] <= r[0] and r[0] + r[2] <= zone[0] + zone[2]
         assert zone[1] <= r[1] and r[1] + r[3] <= zone[1] + zone[3]

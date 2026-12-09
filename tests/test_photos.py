@@ -1391,6 +1391,31 @@ def test_check_says_where_the_pictures_go(tmp_path, capsys):
     assert "  photos   : off" in capsys.readouterr().out
 
 
+def test_check_tells_a_setup_for_every_box_size_from_an_older_one(tmp_path, capsys):
+    """The settings an older setup saved — a zone around its one box, that
+    box's sizes — count pads at the machine too. --check must not call that
+    "one setup for every box size": only the new setup, which also saves
+    which way the pad runs, measures the station."""
+    from boxcounter.__main__ import main
+    args = ["--check", "--source", "some.mp4", "--no-web"]
+    older = {"station.zone": [0.117, 0.0, 0.845, 0.692],
+             "station.outlet_zone": [0.438, 0.537, 0.237, 0.196]}
+    assert main(["-c", str(config_file(tmp_path, **older))] + args) == 0
+    out = capsys.readouterr().out
+    assert "sizes    : the settings of ONE box size" in out
+    assert "one setup for every box size" not in out
+
+    new = dict(older, **{"station.zone": [0.0, 0.0, 1.0, 0.733],
+                         "station.outlet_toward": [0.556, 0.256]})
+    assert main(["-c", str(config_file(tmp_path, **new))] + args) == 0
+    out = capsys.readouterr().out
+    assert "sizes    : one setup for every box size" in out and "found under it" in out
+
+    # (before any setup there is nothing to say about sizes)
+    assert main(["-c", str(config_file(tmp_path))] + args) == 0
+    assert "sizes    :" not in capsys.readouterr().out
+
+
 def test_report_tool_tells_about_the_pictures(tmp_path, capsys, monkeypatch):
     import station_report
     cfg_path = config_file(tmp_path, **{"station.name": "Line 3"})
