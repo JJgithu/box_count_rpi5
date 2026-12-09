@@ -696,9 +696,12 @@ class PhotoStore(PhotoFolder):
         for day in _day_folders(self.dir):
             if self._room_rest is not None and self._room_rest[0] == day:
                 names = self._room_rest[1]  # (carried on with, not read again)
+                self._room_rest = None
             else:
+                # (a list kept for a later day stays: a folder in front of it
+                # that cannot be emptied — a stray file in it — must not make
+                # that day be read again at every box)
                 names = _pictures(self.dir / day, day)
-            self._room_rest = None
             done = 0
             for name in names:
                 if free >= target or out_of_time:

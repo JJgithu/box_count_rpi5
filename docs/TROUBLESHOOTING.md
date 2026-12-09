@@ -53,11 +53,17 @@ decided what it decided. The full guide is [STATION.md](STATION.md).
 **A small box is counted twice, or two small boxes as one**
 - Twice: something was taken for the box leaving (the log says `Box N
   (under the pad) left the spot` while it still stood there), or its spot
-  was taken for empty (`has left: its spot is empty`). Two as one: the
-  first was lifted off without sliding out sideways, and the next set down
-  the same way. Either way, record a clip of it and send the sheet
-  (STATION.md §6): that is the quickest way to get it right for your
-  station.
+  was taken for empty (`has left: its spot is empty`, or — for a box that
+  shows on both sides of the pad — `has left: the rollers show where it
+  stood beside the pad`). Two as one: the first was lifted off without
+  sliding out sideways, and the next set down the same way. Either way,
+  record a clip of it and send the sheet (STATION.md §6): that is the
+  quickest way to get it right for your station.
+- `Box N shows well beside the pad after all: left to the usual way` is
+  not a fault: a big box was first taken for one under the pad (it had
+  only just stopped), and is followed like every big box from then on.
+  `has left: another box stands in its place` says a small box went
+  unseen, and a big one was found standing there.
 
 **Pads too low or too high**
 - `python3 -m boxcounter --check` says how pads are counted: `at the

@@ -376,6 +376,26 @@ def test_boxes_a_little_wider_than_the_pad(tmp_path, kw):
     check(run_station(video, cfg), truth)
 
 
+SHIPPED = (0.05, 0.0, 0.90, 1.0)     # the region the counter looks at, as it ships
+
+
+@pytest.mark.parametrize("kw", [
+    dict(seed=313, pads_per_box=(1, 1, 1, 1), slide_s=0.6, **small(300, 96)),
+    dict(seed=319, pads_per_box=(1, 1, 1, 1), slide_s=0.6, **small(280, 120)),
+    dict(seed=307, pads_per_box=(1, 1, 1, 1), slide_s=0.6, **small(220, 140)),
+    dict(seed=315, pads_per_box=(1, 1, 1, 1), slide_s=1.0, **small(300, 96)),
+    dict(seed=314, pads_per_box=(2, 1, 2), slide_s=0.6, fps=30, **small(300, 96)),
+], ids=["wide-and-flat", "wide", "as-wide-as-the-pads-path", "sliding-in-a-second", "30-fps"])
+def test_boxes_a_little_wider_than_the_pad_in_the_region_that_ships(tmp_path, kw):
+    """A box half as wide as the view fills most of what the camera sees
+    beside the pad: there is hardly any room left to watch it slide out, or
+    the next one in. Each one is a box of its own all the same — it shows on
+    both sides of the pad, and when the rollers are back in both places it
+    has left. (Some of them show just enough to be found the usual way.)"""
+    video, truth, cfg = real_station(tmp_path, setup_box={}, roi=SHIPPED, **kw)
+    check(run_station(video, cfg, roi=SHIPPED), truth, time_tol=1.0)
+
+
 def test_boxes_sliding_slowly_are_counted_once_each(tmp_path):
     """A box that takes two seconds to slide in and out: one half of it
     stands still before the other, and on its way out it stands "still" long
@@ -512,6 +532,70 @@ def test_a_big_box_taken_for_one_under_the_pad_is_handed_to_the_usual_way(tmp_pa
     assert any("left to the usual way" in m for m in caplog.messages), how_found(caplog)
     check(events, truth)
     assert how_found(caplog).endswith("u")
+
+
+def test_a_big_box_taken_for_one_under_the_pad_is_handed_over_while_the_pad_lies(tmp_path,
+                                                                                caplog):
+    """The pad is pulled away just before a big box comes, and the machine
+    pushes out the next one as the box stops: the box is seen in part, a pad
+    on its way, and taken for one under the pad. With the pad lying a box
+    under it shows nothing beside the pad; this one shows its two sides as
+    soon as it stands. It is handed to the usual way then — not at its
+    first pad, and not with the box queueing up beside it for a part."""
+    import logging
+    video, truth, cfg = real_station(
+        tmp_path, setup_box={}, seed=91, pads_per_box=(2, 1, 2), queue=True,
+        stray_pull=True, stray_wait_s=0.6, emerge_delay_s=1.0)
+    with caplog.at_level(logging.INFO, logger="boxcounter.station"):
+        events = run_station(video, cfg)
+    assert "h" in how_found(caplog), "the scene: a big box taken for one under the pad"
+    assert any("left to the usual way" in m for m in caplog.messages)
+    assert len(events) == truth["boxes"]
+    for k, (e, pads, seconds) in enumerate(zip(events, truth["pads"], truth["pack_seconds"])):
+        assert abs(e.pack_seconds - seconds) < 1.0, f"box {k + 1}: {e.pack_seconds:.1f} s"
+        # (a pad pulled away a moment before a box came counts for that box)
+        assert pads <= e.pieces <= pads + 1, f"box {k + 1}: {e.pieces} pads"
+
+
+def test_another_box_where_one_under_the_pad_was_taken_to_stand(tmp_path, caplog):
+    """A box in plain view shows where a box under the pad is taken to
+    stand. If what shows of it beside the pad was there when that box was
+    found, it is the same box, and goes on the usual way from when it came.
+    If it came later, it is another box: the one under the pad left unseen
+    and is counted, the other is found as a box of its own."""
+    import logging
+    from boxcounter.station import _Session
+    mon = StationMonitor(station_config(tmp_path, pictures=True, seed=3),
+                         [0.0, 0.0, 1.0, 1.0], (480, 640))
+    mon.fg_since = np.zeros((mon.wh, mon.ww), np.float32)
+    box = np.zeros((mon.wh, mon.ww), bool)
+    box[10:110, 80:270] = True                       # a big box across the pad's path
+    box &= mon.zone_mask
+    assert mon._shows_plain(box)
+
+    def under_the_pad(born):
+        s = _Session(sid=len(mon.sessions) + 7, start_t=born - 1.0, last_present_t=29.0,
+                     hidden=True, born_t=born, seen_t=24.0, plain_seen=24.0)
+        s.bbox, s.fp, s.fp_area = (150, 40, 50, 40), np.ones((40, 50), bool), 2000
+        s.pads = 1
+        mon.sessions.append(s)
+        return s
+
+    with caplog.at_level(logging.INFO, logger="boxcounter.station"):
+        # ... the same box: it stood there when the one "under the pad" was found
+        mon.fg_since[box] = 19.5
+        same = under_the_pad(born=20.0)
+        assert mon._hand_over(same, 30.0, (80, 10, 190, 100), box) is None
+        assert same not in mon.sessions and mon._handover[0] == same.start_t
+        assert "left to the usual way" in caplog.messages[-1]
+        # ... another box: it came ten seconds after that one was found
+        mon.fg_since[box] = 30.0
+        other = under_the_pad(born=20.0)
+        mon._hand_over(other, 31.0, (80, 10, 190, 100), box)
+        assert other not in mon.sessions
+        assert any("another box stands in its place" in m for m in caplog.messages)
+        assert other.last_present_t == pytest.approx(25.0), "a moment after it was last seen"
+        assert mon._handover[0] == pytest.approx(30.0), "the other box came then"
 
 
 @pytest.mark.parametrize("kw", [
@@ -978,6 +1062,22 @@ def test_picture_without_hands_where_the_machine_leaves_time_for_it(tmp_path):
         assert "at rest" in events[k].photo_note
 
 
+@pytest.mark.parametrize("fps", [15, 30])
+def test_picture_of_a_small_box_is_the_look_at_it_open_as_it_was_found(tmp_path, fps):
+    """A box under the pad is made sure of a moment after it first shows, and
+    by then the machine may be pushing the next pad over it. The last look
+    at it open from that moment is kept for its picture — not one of its
+    last moments under the pad, when a box that slides out slowly is on its
+    way already."""
+    video, truth, cfg = real_station(tmp_path, setup_box={}, seed=46, pads_per_box=(2, 1),
+                                     slide_s=3.0, fps=fps, **small(150, 96))
+    events = run_station(video, cfg, photos=True)
+    assert [e.pieces for e in events] == truth["pads"]
+    for k, f in enumerate(pictures_show(video, truth, events)):
+        assert f["parked"] and not f["pad_over_box"], f"box {k + 1}: {events[k].photo_note}"
+        assert "hand may still be leaving" in events[k].photo_note
+
+
 def test_picture_calm_setting_waits_for_the_hands_to_be_gone(tmp_path):
     """photos: calm — never a hand in the picture where the box stood at
     rest for a moment, even if the next pad lies over it by then."""
@@ -1066,7 +1166,8 @@ def test_picture_choice_open_box_first_and_nothing_once_the_box_moved(tmp_path):
                          [0.0, 0.0, 1.0, 1.0], (480, 640), photos=True)
     s = _Session(sid=1, start_t=0.0, last_present_t=10.0)
     s.photo_after = 5.0
-    s.shot_open, s.shot_leave, s.shot_rest = (6.0, shade(1)), (7.0, shade(2)), (8.0, shade(3))
+    s.shot_open, s.shot_leave, s.shot_rest = ((6.0, shade(1)), (7.0, shade(2), False),
+                                              (8.0, shade(3)))
     frame, note, when = mon._photo_pick(s)
     assert frame[0, 0, 0] == 1 and when == 6.0, "open and at rest wins, though the others are later"
     s.shot_open = None
@@ -1106,11 +1207,15 @@ def test_which_picture_is_put_aside_and_which_one_shows_the_box_as_it_left(tmp_p
     # The open box at rest, and after that a hand on its way out: the open
     # box is the picture ...
     s.photo_after = 5.0
-    s.shot_open, s.shot_leave = (6.0, shade(1)), (6.8, shade(2))
+    s.shot_open, s.shot_leave = (6.0, shade(1)), (6.8, shade(2), False)
+    assert mon._photo_pick(s)[0][0, 0, 0] == 1
+    # ... also when a lot moves in the box only AFTER that hand was seen: it
+    # was coming in, not leaving (the picture of the hand says which).
+    s.open_stale = True
     assert mon._photo_pick(s)[0][0, 0, 0] == 1
     # ... unless a lot moved in the box in between (a pad put in quickly):
     # then the later look shows the box as it left.
-    s.open_stale = True
+    s.shot_leave = (6.8, shade(2), True)
     assert mon._photo_pick(s)[0][0, 0, 0] == 2
     # Hands at work in the box for a while: the best of the pictures so far
     # is put aside, not the newest.
@@ -1118,6 +1223,7 @@ def test_which_picture_is_put_aside_and_which_one_shows_the_box_as_it_left(tmp_p
     mon._photo_outdate(s, 7.5, reach)
     assert (s.shot_open, s.shot_leave, s.shot_rest) == (None, None, None)
     assert s.shot_old[0] == 6.8 and s.shot_old[3] == "shot_leave" and s.shot_old[4] == 7.5
+    assert s.reach_t == 7.5
     s.open_stale = False
     s.shot_open, s.shot_rest = (8.0, shade(4)), (8.4, shade(5))
     mon._photo_outdate(s, 8.6, reach)
@@ -1226,9 +1332,16 @@ def test_a_pad_taken_back_gives_the_pictures_back(tmp_path):
     ev = _PadOut(start=8.0, end=8.2)
     ev.photo_undo = mon._photo_pad(8.0)
     assert s.shot_open is None and s.photo_after == 8.0
-    s.shot_leave = (8.5, shade(9))
+    s.shot_leave = (8.5, shade(9), False)
     mon._photo_unpad(ev)
     assert s.shot_open[0] == 6.0 and s.shot_leave is None and s.photo_after == 5.0
+    # ... unless hands were at work in the box meanwhile: then the pictures
+    # from before are from before that, as they would be without the pad.
+    ev = _PadOut(start=8.0, end=8.2)
+    ev.photo_undo = mon._photo_pad(8.0)
+    mon._photo_outdate(s, 8.7, "from before the last reach into the box")
+    mon._photo_unpad(ev)
+    assert s.shot_open is None and s.shot_old[0] == 6.0 and s.shot_old[4] == 8.7
 
 
 def test_photos_setting_must_be_one_of_the_known_ones():

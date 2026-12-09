@@ -384,11 +384,12 @@ picture shows one pad fewer than its name says.
 **A small box under the pad** shows only while the pad is pulled out. Its
 picture is taken then, usually with a hand still in it; where the next pad
 is back before the hand has left, the picture shows that pad lying over the
-box. Two things the camera cannot tell there: if the pad is **bunched up
+box. Things the camera cannot tell there: if the pad is **bunched up
 beside the box** first and goes in just as the machine pushes out the next
-one, the picture may show the box open *before* its last pad went in; and a
-box that slides out slowly from under a pad lying still may be on its way
-already in its picture.
+one — or the box is taken away the moment its pad is in — the picture may
+show the box open *before* its last pad went in; and a box that slides out
+slowly from under a pad lying still may be on its way already in its
+picture.
 
 `data/boxcounter.log` says for every box which it was (`Picture of the box:
 …`). If you would rather not have a hand in the picture, at the price of
@@ -420,7 +421,9 @@ whether it shows **beside the pad**:
   taken to stand under the pad. It has left when **a box is seen sliding out
   from under the pad to the side of the picture, or the next one sliding in
   under it from there**, or when its spot shows bare rollers the next time
-  the pad is away. Its pack time starts when it was seen sliding in.
+  the pad is away — and a box a little wider than the pad, which shows on
+  both sides of it, when the rollers are back in both places. Its pack
+  time starts when it was seen sliding in.
   What does *not* end it: a pad being folded or bunched up beside the box,
   an arm, a box waiting beside the pad or taken away from there — none of
   them comes out from under the pad *and* goes out of the picture at its
@@ -466,9 +469,9 @@ What a small box needs:
   path — waiting its turn, or put aside after packing — is left alone, also
   while another box is being packed. One that reaches into the pad's path,
   one that touches the box being packed, or one that is pushed in together
-  with it and stops at the same moment counts as (part of) the box at the
-  station: keep waiting boxes clear of the pad, with a gap to the box in
-  front (section 5).
+  with it and comes to rest within about a second of it counts as (part
+  of) the box at the station: keep waiting boxes clear of the pad, with a
+  gap to the box in front (section 5).
 - **Small boxes (under the pad)**: see section 8 for what they need. In
   short — cardboard-coloured, a pad pulled while they stand there, sliding
   in and out sideways in one go, and nothing paper-coloured left lying at
