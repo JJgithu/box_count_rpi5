@@ -1572,6 +1572,46 @@ def test_report_tool_shows_settings_and_decisions(tmp_path, capsys, monkeypatch)
     assert (data / "report" / "setup.jpg").exists()
 
 
+def test_sheet_tool_draws_the_paper_at_the_machine_only_where_pads_are_counted_there(
+        tmp_path, monkeypatch, capsys):
+    """tools/station_sheet.py on a short clip: the sheets of what the counter
+    saw, and the timeline of the paper at the machine — where pads are
+    counted there. With pads not counted there is no timeline, and none is
+    left lying from the clip before."""
+    import logging
+    import station_setup
+    import station_sheet
+    video = tmp_path / "clip.mp4"
+    generate_real_station_video(str(video), setup_dir=str(tmp_path), seed=5, pads_per_box=(1,),
+                                fps=FPS)
+    empty, box, after = (cv2.imread(str(tmp_path / f"setup_{name}.png"))
+                         for name in ("empty", "box", "outlet"))
+    _, updates, facts = station_setup.measure(empty, box, after, AppConfig())
+    assert facts["stretch"]
+    shipped = (ROOT / "config" / "config.yaml").read_text()
+    updates = dict(updates, **{"output.data_dir": str(tmp_path / "data"),
+                               "processing.roi": [0.0, 0.0, 1.0, 1.0]})
+    out = tmp_path / "data" / "sheets"
+    st_log = logging.getLogger("boxcounter.station")
+    before = (st_log.handlers[:], st_log.propagate, st_log.level)
+    try:
+        for count_pads in (True, False):
+            cfg_path = tmp_path / f"pads_{count_pads}.yaml"
+            cfg_path.write_text(set_values(
+                shipped, dict(updates, **{"station.count_pads": count_pads}))[0])
+            monkeypatch.setattr(sys, "argv", ["station_sheet.py", str(video), "-c",
+                                              str(cfg_path)])
+            assert station_sheet.main() == 0
+            text = capsys.readouterr().out
+            assert "Boxes counted in this clip: 1" in text
+            assert list(out.glob("sheet_*.jpg")) and (out / "decisions.txt").exists()
+            assert (out / "outlet_timeline.jpg").exists() == count_pads
+            assert ("The paper at the machine" in text) == count_pads
+    finally:
+        st_log.handlers[:], st_log.propagate = before[0], before[1]
+        st_log.setLevel(before[2])
+
+
 # -- camera -----------------------------------------------------------------------
 
 @pytest.mark.parametrize("exp,gain", [(12000, 2.0), (20000, 1.5), (30000, 4.0),

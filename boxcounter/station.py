@@ -1194,7 +1194,7 @@ class StationMonitor:
             # going in under the pad, or out of the picture, shows less and
             # less)
             need, thin = 0.6 * need, 0.6 * thin
-        moving = None
+        moving, at_end = None, False
         # (how close to the pad's path counts as "right at it": as close as
         # anything beside it can show at all)
         near = self._band_half + _UNDER_NEAR
@@ -1235,11 +1235,13 @@ class StationMonitor:
                 piece = labels == i
                 # (What is cut off by the outer end of the view is a box
                 # coming into the picture, or going out of it: followed from
-                # the size of the smallest box on, so that it is seen there
-                # in part.)
+                # the size of the smallest box on — and one already being
+                # followed down to its last sliver — so that it is seen
+                # there in part.)
                 least = need
-                if np.any(piece & self.edge_mask):
-                    least = min(need, self._small_px)
+                ends = bool(np.any(piece & self.edge_mask))
+                if ends:
+                    least = min(need, (0.3 if self._side_run else 1.0) * self._small_px)
                 if stats[i, cv2.CC_STAT_AREA] < least:
                     continue
                 if bx <= x0 or by <= y0 or bx + bw >= x0 + rw or by + bh >= y0 + rh:
@@ -1250,12 +1252,14 @@ class StationMonitor:
                 # plain view and found the usual way.
                 if np.count_nonzero(piece & motion) >= 0.1 * np.count_nonzero(piece):
                     moving = piece if moving is None else (moving | piece)
+                    # (at the outer end as it was found: cutting an "arm"
+                    # off a box half out of view takes it off that end)
+                    at_end = at_end or ends
         if moving is not None:
             off = self._off_path[moving]
             ys, xs = np.nonzero(moving)
             along = ys if self._upright else xs
-            self._side_run.append((tr, float(off.mean()), int(off.size),
-                                   bool(np.any(moving & self.edge_mask)),
+            self._side_run.append((tr, float(off.mean()), int(off.size), at_end,
                                    bool(off.min() <= near),
                                    int(along.min()), int(along.max()) + 1))
             if len(self._side_run) > 240:        # (something keeps moving there)
