@@ -401,6 +401,10 @@ class PhotoStore(PhotoFolder):
         self._queue: List[str] = []
         self._round_started: Optional[float] = None
         self._expired = 0
+        # A day folder that could not be finished in the time there was: its
+        # day and the pictures not looked at yet (it is not read again).
+        self._rest: Optional[Tuple[str, List[str]]] = None
+        self._room_rest: Optional[Tuple[str, List[str]]] = None
         # photos.min_free_mb: in the middle of making room; pictures deleted
         # for it; the log was told that boxes get no picture; how many.
         self._making_room = False
@@ -595,7 +599,17 @@ class PhotoStore(PhotoFolder):
             self._queue = _day_folders(self.dir)
             self._round_started = now
         cutoff = time.time() - days * 86400.0
+        # A picture is never older than the day of its folder: the folders of
+        # later days than the cutoff's are not read at all.
+        try:
+            day = datetime.fromtimestamp(cutoff)
+            last_day = f"{day.year:04d}-{day.month:02d}-{day.day:02d}"
+        except (OverflowError, OSError, ValueError):
+            last_day = ""                   # (before any day there is)
         while self._queue:
+            if self._queue[0] > last_day:
+                self._queue = []
+                break
             if not self._expire_day(self._queue[0], cutoff, deadline):
                 return                      # out of time in the middle of a day
             self._queue.pop(0)
@@ -611,11 +625,19 @@ class PhotoStore(PhotoFolder):
         folder = self.dir / day
         finished, deleted = True, 0
         look_at_clock = False
-        for i, name in enumerate(_pictures(folder, day)):
+        # (Reading a folder with thousands of pictures takes a while: one
+        # that could not be finished is carried on with, not read again.)
+        if self._rest is not None and self._rest[0] == day:
+            names = self._rest[1]
+        else:
+            names = _pictures(folder, day)
+        self._rest = None
+        for i, name in enumerate(names):
             # Deleting is the slow part: the clock is looked at after every
             # deleted picture, and otherwise after every 32 looked at.
             if (look_at_clock or i % 32 == 31) and time.monotonic() >= deadline:
                 finished = False
+                self._rest = (day, names[i:])
                 break
             look_at_clock = False
             try:
@@ -672,10 +694,16 @@ class PhotoStore(PhotoFolder):
         self._making_room = True
         out_of_time = False
         for day in _day_folders(self.dir):
-            names = _pictures(self.dir / day, day)
+            if self._room_rest is not None and self._room_rest[0] == day:
+                names = self._room_rest[1]  # (carried on with, not read again)
+            else:
+                names = _pictures(self.dir / day, day)
+            self._room_rest = None
+            done = 0
             for name in names:
                 if free >= target or out_of_time:
                     break
+                done += 1
                 if self._delete(day, name):
                     self._made_room += 1
                     fresh = self._free_bytes()
@@ -686,6 +714,8 @@ class PhotoStore(PhotoFolder):
             if names:
                 self._forget(day)
             if free >= target or out_of_time:
+                if out_of_time and free < target and done < len(names):
+                    self._room_rest = (day, names[done:])
                 break
         if free < target and out_of_time:
             return free                     # more to do next time

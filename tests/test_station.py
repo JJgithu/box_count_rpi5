@@ -656,6 +656,35 @@ def test_every_box_gets_a_picture_with_all_its_pads(tmp_path, kw):
         assert all(not f["pad_over_box"] for f in shown), "the pad hides a box that small"
 
 
+def test_counted_boxes_and_their_pictures_are_let_go_of(tmp_path):
+    """For the pictures the camera frames themselves are kept while a box
+    stands there. Once it is counted nothing may hold on to it and its
+    frames (the pads that were taken, say): a Pi has no memory to spare."""
+    import gc
+    import weakref
+    video, truth, cfg = real_station(tmp_path, seed=1, pads_per_box=(3, 2, 4))
+    cap = cv2.VideoCapture(str(video))
+    mon, events, boxes, i = None, [], {}, 0
+    while True:
+        ok, frame = cap.read()
+        if not ok:
+            break
+        i += 1
+        if mon is None:
+            mon = StationMonitor(cfg, [0.0, 0.0, 1.0, 1.0], frame.shape[:2], photos=True)
+        events += mon.update(frame, i / FPS)
+        for box in mon.sessions:
+            boxes.setdefault(box.sid, weakref.ref(box))
+        box = None
+    cap.release()
+    check(events, truth)
+    gc.collect()
+    assert len(boxes) == truth["boxes"]
+    held = [sid for sid, ref in sorted(boxes.items())[:-1] if ref() is not None]
+    assert not held, f"boxes {held} were counted long ago and are still held on to"
+    assert sum(e.photo_undo is not None for e in mon.pad_events) <= 1
+
+
 def test_pictures_do_not_change_the_count(tmp_path):
     video, truth, cfg = real_station(tmp_path, seed=6, pads_per_box=(3, 2, 2), box_gap_s=0.5)
     plain = run_station(video, cfg)
@@ -693,16 +722,135 @@ def test_picture_choice_open_box_first_and_nothing_once_the_box_moved(tmp_path):
     assert mon._photo_pick(s)[0][0, 0, 0] == 2, "then the last look with a hand leaving"
     s.move_since = 7.3      # ... but the box itself moved right after: that hand came for the box
     assert mon._photo_pick(s)[0][0, 0, 0] == 3
+    s.move_since, s.strong_since = None, 7.2    # ... or a lot began to move over the box
+    assert mon._photo_pick(s)[0][0, 0, 0] == 3
+    s.strong_pad = True     # (the next pad sliding in over it: nobody came for the box)
+    assert mon._photo_pick(s)[0][0, 0, 0] == 2
+    s.strong_since, s.strong_pad = None, False
     # A picture from after the box was last in its place is not a picture of it.
     s.move_since, s.shot_leave, s.shot_rest = None, None, (10.5, shade(3))
-    # Put aside when hands went to work in the box, and no calm moment
-    # followed: they had come for the box. Better than its busy last moments.
-    s.shot_old = (6.5, shade(4), "from before the last reach into the box", "shot_open")
+    # Put aside when hands went to work in the box, and the box was gone a
+    # moment later: they had come for the box. Better than its busy last
+    # moments.
+    s.shot_old = (6.5, shade(4), "from before the last reach into the box", "shot_open", 9.4)
     s.shot_ring.append((9.0, 500, 1.0, shade(5), False))
     frame, note, when = mon._photo_pick(s)
     assert frame[0, 0, 0] == 4 and "at rest" in note
     s.photo_after = 6.4     # ... unless its last pad was not in yet
     assert mon._photo_pick(s)[0][0, 0, 0] == 5
+    # ... or those hands were at work in the box for long before it left:
+    # they may have put its last pad in.
+    s.photo_after = 5.0
+    s.shot_old = s.shot_old[:4] + (7.0,)
+    assert mon._photo_pick(s)[0][0, 0, 0] == 5
+
+
+def test_which_picture_is_put_aside_and_which_one_shows_the_box_as_it_left(tmp_path):
+    from boxcounter.station import _Session
+    mon = StationMonitor(station_config(tmp_path, pictures=True, seed=3),
+                         [0.0, 0.0, 1.0, 1.0], (480, 640), photos=True)
+    s = _Session(sid=1, start_t=0.0, last_present_t=10.0)
+    mon.sessions.append(s)
+    reach = "from before the last reach into the box"
+    # The open box at rest, and after that a hand on its way out: the open
+    # box is the picture ...
+    s.photo_after = 5.0
+    s.shot_open, s.shot_leave = (6.0, shade(1)), (6.8, shade(2))
+    assert mon._photo_pick(s)[0][0, 0, 0] == 1
+    # ... unless a lot moved in the box in between (a pad put in quickly):
+    # then the later look shows the box as it left.
+    s.open_stale = True
+    assert mon._photo_pick(s)[0][0, 0, 0] == 2
+    # Hands at work in the box for a while: the best of the pictures so far
+    # is put aside, not the newest.
+    s.shot_rest = (7.2, shade(3))
+    mon._photo_outdate(s, 7.5, reach)
+    assert (s.shot_open, s.shot_leave, s.shot_rest) == (None, None, None)
+    assert s.shot_old[0] == 6.8 and s.shot_old[3] == "shot_leave" and s.shot_old[4] == 7.5
+    s.open_stale = False
+    s.shot_open, s.shot_rest = (8.0, shade(4)), (8.4, shade(5))
+    mon._photo_outdate(s, 8.6, reach)
+    assert s.shot_old[0] == 8.0 and s.shot_old[3] == "shot_open"
+    # The next pad: of the pictures from before it, the newest (a last resort).
+    s.shot_open, s.shot_rest = (8.8, shade(6)), (8.9, shade(7))
+    mon._photo_pad(9.0)
+    assert s.shot_old[0] == 8.9 and s.photo_after == 9.0
+    # A pad pulled out after the box had left is not its pad.
+    s.shot_open, s.last_present_t = (9.5, shade(8)), 9.6
+    mon._photo_pad(10.5)
+    assert s.shot_open is not None and s.photo_after == 9.0
+
+
+def test_a_box_shoved_a_little_is_photographed_where_it_stands(tmp_path):
+    """A box bumped while a pad is stuffed in covers a little less of the
+    spot it was found on, for the rest of its stay. Once it has stood still
+    again for a moment that is its place: the pictures go on."""
+    from boxcounter.station import _Session
+    mon = StationMonitor(station_config(tmp_path, pictures=True, seed=3),
+                         [0.0, 0.0, 1.0, 1.0], (480, 640), photos=True)
+    s = _Session(sid=1, start_t=0.0, last_present_t=0.0)
+    s.bbox, s.fp_area = (60, 40, 150, 110), 150 * 110
+    mon._o_present = mon._o_paper_now = True         # a pad lies from the machine
+    still = np.zeros((mon.wh, mon.ww), bool)
+    for i in range(20 * FPS):
+        tr = i / FPS
+        s.cov = 1.0 if tr < 5.0 else 0.93            # bumped at 5 s
+        mon._frame = shade(i % 250)
+        mon._photo_step(s, tr, still)
+        if 5.2 < tr < 5.8:
+            assert s.move_since is not None, "on the move: no picture"
+    assert s.move_since is None and s.shot_rest[0] > 19.0
+
+
+def test_hands_at_work_in_a_box_smaller_than_a_hand(tmp_path):
+    """A box under the pad is smaller than what counts as "a lot moving" at
+    a big box. Half its outline moving for a moment is hands at work in it:
+    the picture from before — the box open while its pad was still being
+    bunched up beside it — is put aside."""
+    from boxcounter.station import _Session
+    mon = StationMonitor(station_config(tmp_path, pictures=True, seed=3),
+                         [0.0, 0.0, 1.0, 1.0], (480, 640), photos=True)
+    s = _Session(sid=1, start_t=0.0, last_present_t=0.0, hidden=True)
+    s.bbox, s.fp_area, s.cov, s.photo_after = (140, 60, 40, 36), 40 * 36, 1.0, 0.0
+    still = np.zeros((mon.wh, mon.ww), bool)
+    mon._o_present = mon._o_paper_now = False        # the pad is pulled out:
+    mon._o_whole_bare = True                         # the stretch is bare
+    for i in range(4 * FPS):
+        tr = 1.0 + i / FPS
+        if tr >= 3.0:                                # the next pad lies over the box
+            mon._o_present = mon._o_paper_now = True
+            mon._o_whole_bare = False
+        mon._frame = shade(i)
+        mon._photo_step(s, tr, ~still if 1.6 <= tr < 3.0 else still)
+        if 1.5 < tr < 1.6:
+            assert s.shot_open is not None, "open and untouched before the pad goes in"
+    s.last_present_t = 5.0
+    frame, note, when = mon._photo_pick(s)
+    assert when >= 3.0 and "lying over it" in note
+
+
+def test_a_pad_pulled_over_the_spot_of_a_box_that_had_left_is_not_its_pad(tmp_path):
+    """A small box lifted off under the pad is missed until the next pad is
+    pulled and its spot shows rollers. That pad is not counted for it — and
+    does not cost it the pictures of its last pad either."""
+    from boxcounter.station import _PadOut, _Session
+    mon = StationMonitor(station_config(tmp_path, pictures=True, seed=3),
+                         [0.0, 0.0, 1.0, 1.0], (480, 640), photos=True)
+    s = _Session(sid=1, start_t=0.0, last_present_t=29.9, hidden=True, born_t=10.0,
+                 seen_t=22.0)
+    s.bbox, s.fp, s.fp_area = (140, 60, 40, 36), np.ones((36, 40), bool), 40 * 36
+    mon.sessions.append(s)
+    s.photo_after = 20.0
+    s.shot_open, s.shot_rest = (21.5, shade(1)), (29.8, shade(2))
+    ev = _PadOut(start=30.0, end=30.2)               # the next pad is pulled ...
+    mon.pad_events.append(ev)
+    ev.photo_undo = mon._photo_pad(30.0)
+    mon._o_undo = ev
+    assert s.shot_open is None
+    s.last_present_t = 23.0                          # ... and the spot is found empty
+    event = mon._finish(s)
+    assert event is not None and event.pieces == 0
+    assert event.photo is not None and event.photo[0, 0, 0] == 1, event.photo_note
 
 
 def test_a_pad_taken_back_gives_the_pictures_back(tmp_path):

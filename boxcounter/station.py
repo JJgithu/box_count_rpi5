@@ -53,14 +53,17 @@ Per frame, at a reduced resolution (station.work_width), with no ML:
      before the machine pushes the next pad over it;
    - otherwise the box at rest with the next pad lying over it;
    - otherwise (pushed on the instant the last pad was in) the least busy
-     of its last moments in place.
+     of its last moments in place — one with nothing lying over the box,
+     if there was one.
    A picture from before the box's last pad was taken does not show that
    pad and is dropped. One from before hands were at work in the box for a
-   while is put aside: it is used only if nothing better followed (the
-   hands had come for the box). No picture is taken once the box itself is
-   on the move. The next pad sliding in over the box moves a lot too, but
-   changes nothing in the box: that is told apart by the paper appearing on
-   the stretch just before — and by where it moves: only in the pad's path.
+   while is put aside: it is used only if nothing better followed and the
+   box was gone a moment later (the hands had come for the box). No picture
+   is taken once the box itself is on the move; one that was only shoved a
+   little and stands again is photographed where it stands. The next pad
+   sliding in over the box moves a lot too, but changes nothing in the box:
+   that is told apart by the paper appearing on the stretch just before —
+   and by where it moves: only in the pad's path.
 
 7. A box UNDER the pad (boxes_under_pad). A box narrower than the pad, or
    only a little wider, stands under it and hardly shows: nothing box-sized
@@ -119,6 +122,8 @@ _OUTLET_PRE_S = 6.0        # a pad pulled off this long before the box was set
                            # counted for the box before
 _OUTLET_MERGE_S = 0.3      # outlet changes this close together are one pad
                            # (torn off, then the machine pushes out the next)
+_OUTLET_BACK_S = 6.0       # a pad counted as taken that is seen hanging there
+                           # after all, within this, is taken back
 _OUTLET_WAIT_S = 3.0       # a box that leaves while a pad is still coming out
                            # waits at most this long for it to be counted
 _SHIFT_MIN_RESPONSE = 0.25 # phase-correlation peak needed to call it a shove
@@ -155,6 +160,12 @@ _PHOTO_REACH_PEAK = 0.3    # ... or this share of the most that moved lately,
                            # whichever is more: a hand on its way out moves
                            # far less than the pad it has just put in
 _PHOTO_PEAK_S = 2.0        # ("lately": fading over about this long)
+_PHOTO_SETTLE_S = 1.0      # a box shoved a little that has stood still again
+                           # this long has a new place (pictures go on)
+_PHOTO_REACH_BOX = 0.5     # ... (a box under the pad, smaller than a hand:
+                           # this share of its outline moving)
+_PHOTO_GRAB_S = 1.0        # hands at work in the box, and the box gone
+                           # within this: they had come for the box
 _PHOTO_PUSH_S = 0.5        # a hand seen this shortly before the box itself
                            # was pushed on was coming, not going
 _PHOTO_REACH_S = 0.2       # ... for this long = the box was changed
@@ -461,7 +472,7 @@ class _PadOut:
     end: float                      # the next pad hung still again
     credited: Optional[int] = None  # session id it was counted for
     # the pictures it made out of date, should it be taken back:
-    # [(box, (shot_open, shot_leave, shot_rest, shot_old, photo_after))]
+    # [(box, (shot_open, shot_leave, shot_rest, shot_old, photo_after, open_stale))]
     photo_undo: Optional[list] = None
 
 
@@ -540,20 +551,22 @@ class _Session:
     # since its last pad. shot_open: at rest, nothing lying over it.
     # shot_leave: after that, nothing lying over it and only a little
     # moving (a hand on its way out). shot_rest: at rest, the next pad
-    # lying over it (or not known). shot_old: (t, frame, why, which) of the
-    # newest one put aside because hands were at work in the box after it,
-    # or a pad went in.
+    # lying over it (or not known). shot_old: (t, frame, why, which, when
+    # it was put aside) of the one put aside because hands were at work in
+    # the box after it, or a pad went in.
     # shot_ring: (t, movement, coverage, frame, nothing lying over it) of its
     # last moments in place.
     shot_open: Optional[Tuple[float, np.ndarray]] = None
     shot_leave: Optional[Tuple[float, np.ndarray]] = None
     shot_rest: Optional[Tuple[float, np.ndarray]] = None
-    shot_old: Optional[Tuple[float, np.ndarray, str, str]] = None   # (.., why, which it was)
+    shot_old: Optional[Tuple[float, np.ndarray, str, str, float]] = None
+    open_stale: bool = False                # a lot moved in the box after shot_open
     shot_ring: Deque = field(default_factory=lambda: deque(maxlen=_PHOTO_RING_N))
     calm_since: Optional[float] = None
     stirs: Deque = field(default_factory=lambda: deque(maxlen=3))
     strong_since: Optional[float] = None    # hands at work in the box since
     strong_cov: float = 1.0
+    strong_pad: bool = False                # ... or the next pad, sliding in
     stir_peak: float = 0.0                  # the most that moved lately
     stir_t: float = 0.0
     was_clear: bool = False
@@ -563,6 +576,7 @@ class _Session:
     cov_top: float = 0.0                    # the most of its spot it covered
     cov_bbox: Rect = (0, 0, 0, 0)           # ... with this outline
     move_since: Optional[float] = None      # the box itself on the move since
+    settle_since: Optional[float] = None    # ... a little, and still again since
     # A box under the pad (see the module text, 7): it only shows while the
     # pad is pulled away.
     hidden: bool = False
@@ -570,6 +584,7 @@ class _Session:
     seen_t: float = 0.0                     # when it was last actually seen
     gone_since: Optional[float] = None      # its spot shows rollers since
     resee: Optional[Tuple[float, Rect]] = None   # it shows a different outline since
+    cover_since: Optional[float] = None     # hands over it (the pad away) since
     photo_after: float = -1e9        # when its last pad was taken
 
 
@@ -744,6 +759,7 @@ class StationMonitor:
         self._o_whole_bare = False                  # no paper on any part of it
         self._o_gone_t = 0.0                        # when the stretch last went bare
         self._o_prev = None                         # (picture, t, event) of the pad counted last
+        self._o_undo: Optional[_PadOut] = None      # the one pad that still holds photo_undo
         self._o_present = False                     # a pad hangs from the outlet
         self._o_seen_any = False
         self._o_paper_since: Optional[float] = None
@@ -1020,6 +1036,8 @@ class StationMonitor:
 
     def _finish(self, s: _Session) -> Optional[CountEvent]:
         self.sessions.remove(s)
+        if self.photos:
+            self._photo_not_its_pad(s)
         was = np.zeros((self.wh, self.ww), bool)
         x, y, w, h = s.bbox
         was[y:y + h, x:x + w] = s.fp
@@ -1434,7 +1452,7 @@ class StationMonitor:
             looked = False
         else:
             looked = card is not None
-        seen = False
+        seen = covered = False
         if looked:
             # The pad is away: the box shows, or its spot does.
             found = self._spot_box(card, near=expand_rect(s.bbox, 3, self.ww, self.wh))
@@ -1471,8 +1489,19 @@ class StationMonitor:
                         return self._finish(s)
                 else:
                     s.gone_since = None
+                    covered = True       # neither the box nor the rollers
         else:
             s.gone_since = s.resee = None
+        # (The pad away, and not the box showing but something over it —
+        # hands, and the pad they put in: the pictures so far no longer show
+        # the box as it is. Not while paper shows at the machine again:
+        # what comes over the box then is the next pad.)
+        if not (looked and not seen and covered and not self._o_paper_now):
+            s.cover_since = None
+        elif s.cover_since is None:
+            s.cover_since = tr
+        elif self.photos and tr - s.cover_since >= _PHOTO_REACH_S - 1e-6:
+            self._photo_outdate(s, tr, "from before the last reach into the box")
         if not seen:
             # Not in sight: taken to be there, under the pad — until a box is
             # seen sliding out from under the pad there, or the next one in.
@@ -1483,9 +1512,15 @@ class StationMonitor:
             if not looked:
                 s.last_present_t = tr
         s.pads = self._outlet_pads_for(s, tr) * cfg.pieces_per_visit
-        if self.photos and (seen or not looked):
-            # (not of the spot it has just left, bare)
-            self._photo_step(s, tr, motion)
+        if self.photos:
+            if (seen or not looked) and not self._side_run:
+                self._photo_step(s, tr, motion)
+            else:
+                # (not of the spot it has just left, bare — nor while
+                # something box-like moves beside the pad: this box sliding
+                # out from under it, perhaps)
+                s.calm_since = None
+                s.stirs.clear()
         return None
 
     def _like_around(self, s: _Session) -> bool:
@@ -1563,6 +1598,14 @@ class StationMonitor:
             s.move_since = None
         elif s.move_since is None:
             s.move_since = tr
+        # ... unless it was only shoved a little and stands again (most of
+        # its spot still covered, nothing moving): that is its place now.
+        if s.move_since is None or s.cov < _PHOTO_IN_PLACE or stir >= self._calm_px:
+            s.settle_since = None
+        elif s.settle_since is None:
+            s.settle_since = tr
+        elif tr - s.settle_since >= _PHOTO_SETTLE_S - 1e-6:
+            s.cov_top, s.move_since, s.settle_since = s.cov, None, None
         in_place = s.cov >= _PHOTO_IN_PLACE and s.move_since is None
         late = tr >= s.photo_after + _PHOTO_PAD_IN_S
         # (What moves, moves further between two pictures at a low frame
@@ -1571,6 +1614,8 @@ class StationMonitor:
         s.stir_peak = max(float(stir), s.stir_peak * 0.5 ** ((tr - s.stir_t) / _PHOTO_PEAK_S))
         s.stir_t = tr
         reach_px = max(base_px, _PHOTO_REACH_PEAK * s.stir_peak)
+        if s.hidden:
+            reach_px = min(reach_px, _PHOTO_REACH_BOX * s.fp_area)
 
         # While the next pad slides in over the box it moves a lot, in its
         # path. Hands putting the last pad down move too — also beside the
@@ -1581,7 +1626,7 @@ class StationMonitor:
             if s.out_since is None:
                 s.out_since = tr
             elif tr - s.out_since >= _PHOTO_REACH_S - 1e-6:
-                self._photo_outdate(s, "from before the last reach into the box")
+                self._photo_outdate(s, tr, "from before the last reach into the box")
         else:
             s.out_since = None
 
@@ -1590,8 +1635,10 @@ class StationMonitor:
             s.calm_since = None
             if sliding:
                 s.slid = True
+            else:
+                s.open_stale = True      # (if only for a moment)
             if s.strong_since is None:
-                s.strong_since, s.strong_cov = tr, s.cov
+                s.strong_since, s.strong_cov, s.strong_pad = tr, s.cov, sliding
             elif (not sliding and tr - s.strong_since >= _PHOTO_REACH_S - 1e-6
                     and s.cov >= s.strong_cov - _LEAVE_DROP
                     and not (s.hidden and self._side_run)):
@@ -1599,7 +1646,7 @@ class StationMonitor:
                 # itself being pushed on): a pad is being put in, or the
                 # paper pushed about. The pictures so far no longer show
                 # the box as it is.
-                self._photo_outdate(s, "from before the last reach into the box")
+                self._photo_outdate(s, tr, "from before the last reach into the box")
             return
         s.strong_since = None
 
@@ -1623,20 +1670,36 @@ class StationMonitor:
             if self._photo_open or calm >= _PHOTO_CLEAR_S - 1e-6:
                 if s.shot_open is None or tr - s.shot_open[0] >= _PHOTO_EVERY_S - 1e-6:
                     s.shot_open = (tr, frame)
-                s.shot_leave = None
+                s.shot_leave, s.open_stale = None, False
         elif s.shot_rest is None or tr - s.shot_rest[0] >= _PHOTO_EVERY_S - 1e-6:
             s.shot_rest = (tr, frame)
 
-    def _photo_outdate(self, s: _Session, why: str, before: Optional[float] = None) -> None:
-        """The pictures of this box (those from before `before`, or all) no
-        longer show it as it is. The newest is put aside."""
+    def _photo_outdate(self, s: _Session, tr: float, why: str,
+                       before: Optional[float] = None) -> None:
+        """The pictures of this box no longer show it as it is. One is put
+        aside. A pad went in (before: when it was taken) — of those from
+        before, the newest, a last resort. Or hands went to work in the box
+        (before: None) — of all, the best: the open box, else a hand leaving,
+        else at rest."""
+        gone = []
         for name in ("shot_open", "shot_leave", "shot_rest"):
             shot = getattr(s, name)
             if shot is None or (before is not None and shot[0] >= before):
                 continue
-            if s.shot_old is None or shot[0] > s.shot_old[0]:
-                s.shot_old = (shot[0], shot[1], why, name)
+            gone.append((name, shot))
             setattr(s, name, None)
+        if not gone:
+            return
+        if before is None:
+            name, shot = gone[0]
+            if (name == "shot_open" and s.open_stale and len(gone) > 1
+                    and gone[1][0] == "shot_leave"):
+                name, shot = gone[1]     # (as in _photo_pick)
+        else:
+            name, shot = max(gone, key=lambda g: g[1][0])
+            if s.shot_old is not None and shot[0] <= s.shot_old[0]:
+                return
+        s.shot_old = (shot[0], shot[1], why, name, tr)
 
     def _photo_pad(self, start: float, only: Optional[_Session] = None) -> Optional[list]:
         """A pad was taken at `start`: a picture from before does not show
@@ -1647,10 +1710,12 @@ class StationMonitor:
             self.sessions + [f[0] for f in self._finishing])
         undo = []
         for s in boxes:
+            if only is None and start > s.last_present_t + 0.2:
+                continue                 # (it had left before: not its pad)
             undo.append((s, (s.shot_open, s.shot_leave, s.shot_rest, s.shot_old,
-                             s.photo_after)))
+                             s.photo_after, s.open_stale)))
             s.photo_after = max(s.photo_after, start)
-            self._photo_outdate(s, "from before the last pad went in", before=start)
+            self._photo_outdate(s, start, "from before the last pad went in", before=start)
         return undo
 
     def _photo_unpad(self, ev: _PadOut) -> None:
@@ -1659,8 +1724,21 @@ class StationMonitor:
         with "nothing lying over the box", were taken with the pad on it."""
         for s, kept in ev.photo_undo or ():
             if s in self.sessions or any(s is f[0] for f in self._finishing):
-                s.shot_open, s.shot_leave, s.shot_rest, s.shot_old, s.photo_after = kept
+                (s.shot_open, s.shot_leave, s.shot_rest, s.shot_old, s.photo_after,
+                 s.open_stale) = kept
         ev.photo_undo = None
+
+    def _photo_not_its_pad(self, s: _Session) -> None:
+        """This box had left before the pad taken last was pulled out (seen
+        only now: it stood under the pad): that pad is not one of its pads,
+        and its pictures are what they were before it."""
+        ev = self._o_undo
+        if ev is None or ev.start <= s.last_present_t + 0.2:
+            return
+        for box, kept in ev.photo_undo or ():
+            if box is s:
+                (s.shot_open, s.shot_leave, s.shot_rest, s.shot_old, s.photo_after,
+                 s.open_stale) = kept
 
     _PHOTO_NOTES = {"shot_open": "the box at rest, nothing lying over it",
                     "shot_leave": "nothing lying over the box, a hand may still be leaving"}
@@ -1676,24 +1754,33 @@ class StationMonitor:
         shot_open, leave, rest = (x if x is not None and x[0] <= end else None
                                   for x in (s.shot_open, s.shot_leave, s.shot_rest))
         # A hand seen in the box a moment before the box itself was pushed
-        # on was coming for the box, not leaving it.
+        # on, or before a lot began to move over it, was coming for the box,
+        # not leaving it. (A lot that began to move while the next pad was
+        # on its way over the box was that pad.)
         moved = s.move_since if s.move_since is not None else (
             s.last_present_t if s.hidden else None)
-        for since in (moved, s.strong_since):
+        for since in (moved, None if s.strong_pad else s.strong_since):
             if leave is not None and since is not None and leave[0] >= since - _PHOTO_PUSH_S:
                 leave = None
-        if shot_open is not None:
+        # (The open box at rest — unless a lot moved in it once more after
+        # that moment and a hand was then seen leaving: something was done
+        # in the box, and that last look shows it as it left.)
+        if shot_open is not None and not (s.open_stale and leave is not None):
             return shot_open[1], self._PHOTO_NOTES["shot_open"], shot_open[0]
         if leave is not None:
             return leave[1], self._PHOTO_NOTES["shot_leave"], leave[0]
         if rest is not None:
             return rest[1], rest_note, rest[0]
         old = s.shot_old
+        gone = s.move_since if s.move_since is not None else s.last_present_t
         if (old is not None and old[0] <= end
-                and old[0] >= s.photo_after + _PHOTO_PAD_IN_S - 1e-6):
-            # Put aside when hands went to work in the box — and no calm
-            # moment followed: they had come for the box. It shows the box
-            # with all its pads.
+                and old[0] >= s.photo_after + _PHOTO_PAD_IN_S - 1e-6
+                and gone - old[4] <= _PHOTO_GRAB_S):
+            # Put aside when hands went to work in the box — and the box was
+            # gone a moment later: they had come for the box. It shows the
+            # box with all its pads. (Hands at work in it for longer may
+            # have been putting its last pad in: then its last moments show
+            # more.)
             return old[1], self._PHOTO_NOTES.get(old[3], rest_note), old[0]
         # No calm moment since the last pad: the box was pushed on the
         # instant the pad was in, or a hand never left it. The least busy of
@@ -1745,6 +1832,14 @@ class StationMonitor:
         the pad that seemed gone turns out to lie there still (an arm was in
         front of it), the count is taken back."""
         cfg = self.cfg
+        # (What a pad keeps for being taken back — boxes and their pictures —
+        # is let go of once that can no longer happen: a counted box and its
+        # camera frames must not be held on to.)
+        if self._o_undo is not None and (
+                self._o_prev is None or self._o_prev[2] is not self._o_undo
+                or tr - self._o_prev[1] > _OUTLET_BACK_S):
+            self._o_undo.photo_undo = None
+            self._o_undo = None
         x, y, w, h = self.watch
         mx_, my_, mw_, mh_ = self.mouth
         # (movement anywhere on the stretch: nothing is judged while a new
@@ -1788,14 +1883,18 @@ class StationMonitor:
             self.note = "a pad was taken from the machine"
             log.info("Outlet: a pad was taken (%s)", why)
             # (for the pictures: from when it was gone from the stretch —
-            # hands may have been at it for a while before)
+            # hands may have been at it for a while before. Only the pad
+            # taken last can be taken back.)
+            if self._o_undo is not None:
+                self._o_undo.photo_undo = None
             ev.photo_undo = self._photo_pad(start if gone is None else max(start, gone))
+            self._o_undo = ev if ev.photo_undo else None
             return ev
 
         def same_as_before() -> bool:
             """The pad that was counted as taken hangs there after all."""
             prev = self._o_prev
-            if (prev is None or prev[0] is None or tr - prev[1] > 6.0
+            if (prev is None or prev[0] is None or tr - prev[1] > _OUTLET_BACK_S
                     or same_pad(prev[0], patch) < _WATCH_SAME):
                 return False
             ev = prev[2]

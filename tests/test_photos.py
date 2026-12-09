@@ -616,6 +616,63 @@ def test_old_pictures_are_cleared_out_a_few_at_a_time(tmp_path, monkeypatch):
     assert store.count() == 0
 
 
+def reads_of_day_folders(monkeypatch):
+    """Which day folders are read from here on (for their list of pictures)."""
+    read, real = [], photos._pictures
+
+    def pictures(folder, day):
+        read.append(day)
+        return real(folder, day)
+    monkeypatch.setattr(photos, "_pictures", pictures)
+    return read
+
+
+def test_clearing_out_reads_only_the_days_that_can_hold_old_pictures(tmp_path, monkeypatch):
+    """A picture is never older than the day of its folder: looking for
+    pictures past keep_days leaves the folders of the days since unread —
+    with thousands of pictures in each, reading them would hold up the
+    counting at every box."""
+    now = time.time()
+    store = new_store(tmp_path, keep_days=30)
+    old = store.save(box(ts=now - 40 * 86400, number=1))
+    age(store.dir / old, 40)
+    kept = [store.save(box(ts=now - days * 86400, number=n + 2))
+            for n, days in enumerate((20, 10, 0))]
+    read = reads_of_day_folders(monkeypatch)
+    assert store.tidy() is True
+    assert read == [old.split("/")[0]]
+    assert files_in(store.dir) == sorted(kept)
+
+
+def test_a_long_day_is_read_once_however_long_clearing_it_out_takes(tmp_path, monkeypatch):
+    now = time.time()
+    store = new_store(tmp_path, keep_days=30)
+    old = [store.save(box(ts=now - 50 * 86400 + n, number=n + 1)) for n in range(100)]
+    for where in old:
+        age(store.dir / where, 40)
+    read = reads_of_day_folders(monkeypatch)
+    monkeypatch.setattr(photos, "_WORK_SECONDS", 0.0)
+    monkeypatch.setattr(photos, "_SCAN_EVERY_SECONDS", 0.0)
+    saves = 0
+    while any((store.dir / where).exists() for where in old):
+        saves += 1
+        assert saves < 200, "the old pictures never go"
+        assert store.save(box(ts=now + saves, number=saves)) is not None
+    assert saves > 1, "this test wants the clearing out to take several saves"
+    assert read == [old[0].split("/")[0]]
+
+    # The same while room is made on a disk that is nearly full.
+    left = store.count()
+    assert left > 3
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: Usage(10 ** 12, 0, 40 * MB))
+    store.cfg.min_free_mb = 100
+    del read[:]
+    for n in range(left + 5):
+        store.save(box(ts=now + 500 + n, number=500 + n))
+    assert len(read) == 1, f"read again and again: {read}"
+    assert store.count() == 0
+
+
 # -- finding pictures again ----------------------------------------------------------
 
 def test_recent_lists_the_newest_first_across_days(tmp_path):
