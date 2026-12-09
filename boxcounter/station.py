@@ -97,7 +97,9 @@ Per frame, at a reduced resolution (station.work_width), with no ML:
    one queueing up, one put aside) is not a box at the station — and not a
    part of the one being packed either: what stood beside the pad's path
    before that box came, or came to stand there once it was made sure of,
-   is kept out of its outline.
+   is kept out of its outline. Nor is what was being looked at beside the
+   pad's path the same thing as a box that then comes to stand in the path
+   next to it: that one is looked at afresh, with its own clock.
 """
 
 from __future__ import annotations
@@ -521,6 +523,9 @@ class _Candidate:
     seen: Optional[np.ndarray] = None    # everywhere it has been seen still
                                          # (a hand hides different parts of
                                          # the box at different moments)
+    in_path: Optional[bool] = None  # it stands in the pad's path (None: not
+                                    # known — pads not counted at the machine,
+                                    # or first seen while a box was packed)
 
     def age(self, t: float) -> float:
         # (+1 µs: frame times are sums of 1/fps, and 9 frames at 15 fps must
@@ -2730,12 +2735,13 @@ class StationMonitor:
         why = ""
         beside = False               # a piece was left out: it stands beside the path
 
-        def add(label: int, mask: np.ndarray, area: int) -> None:
+        def add(label: int, mask: np.ndarray, area: int,
+                in_path: Optional[bool] = None) -> None:
             ys, xs = np.nonzero(mask)
             bbox = (int(xs.min()), int(ys.min()),
                     int(xs.max() - xs.min() + 1), int(ys.max() - ys.min() + 1))
             labels[mask] = label
-            found.append((label, bbox, area, float(xs.mean()), float(ys.mean())))
+            found.append((label, bbox, area, float(xs.mean()), float(ys.mean()), in_path))
 
         if self.sessions:
             # A box is being packed: other things at the spot are followed
@@ -2752,6 +2758,8 @@ class StationMonitor:
             every = len(pieces)
             pieces = self._path_pieces(pieces)
             beside = len(pieces) < every
+            in_path = None if self.band_mask is None else any(
+                np.count_nonzero(m & self.band_mask) >= 30 for m, _ in pieces)
             total = sum(a for _, a in pieces)
             if total > self.max_area:
                 why = (f"too big to be a box ({100 * total / self.roi_area:.0f}% of the "
@@ -2760,7 +2768,7 @@ class StationMonitor:
                 union = pieces[0][0].copy()
                 for mask, _ in pieces[1:]:
                     union |= mask
-                add(1, union, int(total))
+                add(1, union, int(total), in_path)
                 if total < self.min_area and not self.candidates:
                     why = (f"too small to be a box ({100 * total / self.roi_area:.0f}% of the "
                            f"picture, boxes are at least {100 * cfg.min_box_frac:.0f}%)")
@@ -2777,8 +2785,9 @@ class StationMonitor:
 
         for c in self.candidates:
             c.label = -1
-        for i, bbox, area, cx, cy in found:
+        for i, bbox, area, cx, cy, in_path in found:
             best, best_score = None, 0.0
+            hidden = False
             for c in self.candidates:
                 if c.label != -1:
                     continue
@@ -2790,16 +2799,30 @@ class StationMonitor:
                 inside = bx <= cx <= bx + bw and by <= cy <= by + bh
                 ratio = area / float(max(1, c.area))
                 score = iou if iou > 0.3 else (0.31 if inside and 0.3 <= ratio <= 3.0 else 0.0)
+                if (score > 0.0 and in_path is not None and c.in_path is not None
+                        and in_path != c.in_path):
+                    # What stood beside the pad's path — a box put aside
+                    # there, waiting — is not the box that has come to stand
+                    # IN the path next to it: that one is looked at afresh,
+                    # with its own clock and nothing of the other's outline.
+                    # (And the other way round: a box in the path whose part
+                    # there a hand hides for a moment is hidden, not gone —
+                    # what shows of the spot meanwhile is not followed as
+                    # something new.)
+                    hidden = hidden or c.in_path
+                    continue
                 if score > best_score:
                     best, best_score = c, score
             if best is None:
-                if area < self.min_area:
+                if area < self.min_area or hidden:
                     continue
                 self.candidates.append(_Candidate(
                     bbox=bbox, area=area, first_t=tr, last_t=tr, cx0=cx, cy0=cy,
-                    label=i))
+                    label=i, in_path=in_path))
                 continue
             best.bbox, best.area, best.last_t, best.label = bbox, area, tr, i
+            if best.in_path is None:
+                best.in_path = in_path
         for c in self.candidates:
             if c.label != -1:
                 comp_now = labels == c.label
@@ -2980,6 +3003,8 @@ class StationMonitor:
             cx, cy = min(x + w // 2, self.ww - 1), min(y + h // 2, self.wh - 1)
             if not comp[cy, cx]:
                 continue
+            if c.in_path and o.in_path is False:
+                continue                 # (it stood beside the pad's path: not this box)
             first = min(c.first_t, o.first_t)
             if o.early is not None:
                 # Only a view from the box's first moments is a "before"

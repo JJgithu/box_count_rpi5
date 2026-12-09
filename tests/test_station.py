@@ -622,6 +622,20 @@ def test_a_box_waiting_beside_the_pads_path_is_left_alone(tmp_path, caplog, kw):
     assert not any("outline extended" in m for m in caplog.messages)
 
 
+def test_a_box_put_aside_does_not_lend_its_past_to_the_box_that_comes_next_to_it(tmp_path):
+    """A box stands beside the pad's path all along, put aside a hand's width
+    from where the boxes are packed. What is followed there is that box —
+    not the one that then comes to stand IN the pad's path next to it: that
+    one is looked at afresh. (It was taken for the same thing going on: with
+    hands at work on the new box straight away it got the other's outline
+    as well, was never seen leaving, and every box after it went into the
+    same count; and its time began when the other had been put there.)"""
+    video, truth, cfg = real_station(
+        tmp_path, setup_box={}, roi=SHIPPED, seed=525, pads_per_box=(1, 2, 1), fps=30,
+        bystander=(520, 160, 200, 10), **small(250, 160))
+    check(run_station(video, cfg, roi=SHIPPED), truth, time_tol=1.0)
+
+
 @pytest.mark.parametrize("kw", [
     dict(seed=101, pads_per_box=(3, 2), boxes=[(700, 270, -24)] * 2),
     dict(seed=108, pads_per_box=(2, 3), boxes=[(800, 296, -24)] * 2),
